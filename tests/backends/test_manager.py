@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
+from daglite._context import BackendContext
 from daglite.backends.base import Backend
 from daglite.backends.local import InlineBackend
 from daglite.backends.local import ThreadBackend
 from daglite.backends.manager import BackendManager
+from daglite.exceptions import BackendError
 from daglite.session import session
 from daglite.settings import DagliteSettings
 
@@ -29,8 +33,6 @@ class TestBackendManager:
     """BackendManager lookup, caching, and registration."""
 
     def test_unknown_backend_raises(self) -> None:
-        from daglite.exceptions import BackendError
-
         with session() as ctx:
             mgr = BackendManager(session=ctx, settings=DagliteSettings())
             with pytest.raises(BackendError, match="Unknown backend"):
@@ -57,6 +59,40 @@ class TestBackendManager:
             assert first is second
             mgr.stop()
 
+    def test_concurrent_get_starts_one_backend(self) -> None:
+        starting = Event()
+        duplicate_start = Event()
+        finish_start = Event()
+        second_lookup = Event()
+
+        class SlowBackend(_StubBackend):
+            def _start(self, *, context: BackendContext) -> None:
+                if starting.is_set():
+                    duplicate_start.set()
+                starting.set()
+                assert finish_start.wait(timeout=5)
+
+        mgr = BackendManager(session=None, settings=DagliteSettings())
+        mgr.register("slow", SlowBackend)
+
+        def get_second_backend() -> Backend:
+            second_lookup.set()
+            return mgr.get("slow")
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(mgr.get, "slow")
+                try:
+                    assert starting.wait(timeout=5)
+                    second = pool.submit(get_second_backend)
+                    assert second_lookup.wait(timeout=5)
+                    assert not duplicate_start.wait(timeout=0.25)
+                finally:
+                    finish_start.set()
+                assert first.result(timeout=5) is second.result(timeout=5)
+        finally:
+            mgr.stop()
+
     def test_aliases_resolve_to_same_type(self) -> None:
         """thread / threading / threads all resolve to ThreadBackend."""
         with session() as ctx:
@@ -75,6 +111,50 @@ class TestBackendManager:
             assert len(mgr._backends) == 1
             mgr.stop()
             assert len(mgr._backends) == 0
+
+    def test_stop_attempts_all_backends_after_a_failure(self) -> None:
+        stopped: list[str] = []
+
+        class FailingBackend(_StubBackend):
+            def _stop(self) -> None:
+                stopped.append("failing")
+                raise RuntimeError("backend stop failed")
+
+        class HealthyBackend(_StubBackend):
+            def _stop(self) -> None:
+                stopped.append("healthy")
+
+        mgr = BackendManager(session=None, settings=DagliteSettings())
+        mgr.register("failing", FailingBackend)
+        mgr.register("healthy", HealthyBackend)
+        mgr.get("failing")
+        healthy = mgr.get("healthy")
+
+        with pytest.raises(RuntimeError, match="backend stop failed"):
+            mgr.stop()
+
+        assert stopped == ["failing", "healthy"]
+        assert not healthy._started
+        mgr.stop()
+        assert stopped == ["failing", "healthy"]
+
+    def test_worker_lookup_during_shutdown_fails_without_waiting_for_stop(self) -> None:
+        mgr = BackendManager(session=None, settings=DagliteSettings())
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            class WaitingBackend(_StubBackend):
+                def _stop(self) -> None:
+                    lookup = pool.submit(mgr.get, "inline")
+                    with pytest.raises(BackendError, match="stopping"):
+                        lookup.result(timeout=5)
+
+            mgr.register("waiting", WaitingBackend)
+            mgr.get("waiting")
+            mgr.stop()
+
+        # An explicit stop still permits reuse outside a closed session.
+        assert isinstance(mgr.get("inline"), InlineBackend)
+        mgr.stop()
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:

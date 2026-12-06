@@ -7,9 +7,9 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
 
 from typing_extensions import override
 
@@ -86,12 +86,8 @@ class ProcessBackend(Backend):
     name = "process"
 
     _executor: ProcessPoolExecutor
-    _event_queue: Any
-    _dataset_queue: Any
-    _event_source_id: UUID | None
-    _dataset_source_id: UUID | None
     _mp_context: Any
-    _has_session: bool
+    _queue_cleanup: ExitStack
 
     @staticmethod
     def _determine_mp_context() -> Any:
@@ -116,9 +112,9 @@ class ProcessBackend(Backend):
     @override
     def _start(self, *, context: BackendContext) -> None:
         self._mp_context = self._determine_mp_context()
-        self._has_session = self._session is not None
+        self._queue_cleanup = ExitStack()
 
-        if self._has_session:
+        if self._session is not None:
             self._start_with_session(context)
         else:
             self._start_bare()  # pragma: no cover - bare process backend
@@ -128,43 +124,38 @@ class ProcessBackend(Backend):
 
         assert self._session is not None
 
-        self._event_queue = self._mp_context.Queue()
-        self._dataset_queue = self._mp_context.Queue()
+        with ExitStack() as cleanup:
+            event_queue = self._mp_context.Queue()
+            cleanup.callback(event_queue.close)
+            dataset_queue = self._mp_context.Queue()
+            cleanup.callback(dataset_queue.close)
 
-        # Register queues with the session's processors so events/dataset saves from
-        # worker processes are dispatched on the coordinator side.
-        self._event_source_id = None
-        if self._session.event_processor is not None:  # pragma: no branch
-            self._event_source_id = self._session.event_processor.add_source(self._event_queue)
+            event_processor = self._session.event_processor
+            if event_processor is not None:  # pragma: no branch
+                source_id = event_processor.add_source(event_queue)
+                cleanup.callback(event_processor.remove_source, source_id)
 
-        self._dataset_source_id = None
-        if self._session.dataset_processor is not None:  # pragma: no branch
-            self._dataset_source_id = self._session.dataset_processor.add_source(
-                self._dataset_queue
+            dataset_processor = self._session.dataset_processor
+            if dataset_processor is not None:  # pragma: no branch
+                source_id = dataset_processor.add_source(dataset_queue)
+                cleanup.callback(dataset_processor.remove_source, source_id)
+
+            payload = _ProcessPayload(
+                context_data=context.to_dict(),
+                event_queue=event_queue,
+                dataset_queue=dataset_queue,
             )
 
-        # Serialize static backend context once for process workers.
-        context_data = context.to_dict()
-
-        payload = _ProcessPayload(
-            context_data=context_data,
-            event_queue=self._event_queue,
-            dataset_queue=self._dataset_queue,
-        )
-
-        self._executor = ProcessPoolExecutor(
-            max_workers=self._settings.max_parallel_processes,
-            mp_context=self._mp_context,
-            initializer=_process_initializer,
-            initargs=(payload,),
-        )
+            self._executor = ProcessPoolExecutor(
+                max_workers=self._settings.max_parallel_processes,
+                mp_context=self._mp_context,
+                initializer=_process_initializer,
+                initargs=(payload,),
+            )
+            self._queue_cleanup = cleanup.pop_all()
 
     def _start_bare(self) -> None:  # pragma: no cover - bare process backend
         """Set up the process pool without session infrastructure."""
-        self._event_queue = None
-        self._dataset_queue = None
-        self._event_source_id = None
-        self._dataset_source_id = None
         self._executor = ProcessPoolExecutor(
             max_workers=self._settings.max_parallel_processes,
             mp_context=self._mp_context,
@@ -172,25 +163,13 @@ class ProcessBackend(Backend):
 
     @override
     def _stop(self) -> None:
-        self._executor.shutdown(wait=True)
-
-        if self._has_session and self._session is not None:  # pragma: no branch
-            if self._session.event_processor is not None:  # pragma: no branch
-                self._session.event_processor.flush()
-
-                if self._event_source_id is not None:  # pragma: no branch
-                    self._session.event_processor.remove_source(self._event_source_id)
-
-            if self._session.dataset_processor is not None:  # pragma: no branch
-                self._session.dataset_processor.flush()
-
-                if self._dataset_source_id is not None:  # pragma: no branch
-                    self._session.dataset_processor.remove_source(self._dataset_source_id)
-
-        if self._event_queue is not None:  # pragma: no branch
-            self._event_queue.close()
-        if self._dataset_queue is not None:  # pragma: no branch
-            self._dataset_queue.close()
+        with self._queue_cleanup, ExitStack() as drain:
+            if self._session is not None:  # pragma: no branch
+                if self._session.dataset_processor is not None:  # pragma: no branch
+                    drain.callback(self._session.dataset_processor.flush)
+                if self._session.event_processor is not None:  # pragma: no branch
+                    drain.callback(self._session.event_processor.flush)
+            self._executor.shutdown(wait=True)
 
     @override
     def _submit(
