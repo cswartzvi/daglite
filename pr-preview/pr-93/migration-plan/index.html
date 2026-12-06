@@ -1526,7 +1526,7 @@
 
 <h1 id="migration-plan">Migration plan<a class="headerlink" href="#migration-plan" title="Permanent link">&para;</a></h1>
 <p>Start from the <code>0.9.0b6</code> eager API and land the work in focused PRs on the path to the <a href="../architecture/">target architecture</a>. The <a href="../design-decisions/">design decisions</a> explain the catalog extra, the Python 3.11 minimum, and the direct cutover from legacy datasets.</p>
-<p>The Phase 0 review covered Daglite main at <code>002c01d</code> and the current Quantics catalog on main. On macOS arm64, Daglite had 664 passing checks and 100% measured coverage with branch measurement enabled. Its public typing assertions passed with Pyright, mypy, Pyrefly, and ty, while wider checker runs exposed diagnostics outside that contract. Quantics main had 856 passing checks, two Windows-only skips, and 97.28% coverage on Python 3.12 and 3.14. Its configured ty check passed. Use these baselines to identify regressions alongside the new contract tests below.</p>
+<p>The Phase 0 baseline uses Daglite main at <code>002c01d</code>. On macOS arm64, Daglite had 664 passing checks and 100% measured coverage with branch measurement enabled. Its public typing assertions passed with Pyright, mypy, Pyrefly, and ty, while wider checker runs exposed diagnostics outside that contract. Use this baseline to identify regressions alongside the new contract tests below.</p>
 <h2 id="implementation-prs">Implementation PRs<a class="headerlink" href="#implementation-prs" title="Permanent link">&para;</a></h2>
 <h3 id="1-baseline-and-lifecycle-fixes">1. Baseline and lifecycle fixes<a class="headerlink" href="#1-baseline-and-lifecycle-fixes" title="Permanent link">&para;</a></h3>
 <ul class="task-list">
@@ -1538,7 +1538,7 @@
 <h3 id="2-add-the-catalog-and-validation">2. Add the catalog and validation<a class="headerlink" href="#2-add-the-catalog-and-validation" title="Permanent link">&para;</a></h3>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Confirm redistribution rights and attribution for source, tests, and examples before porting them.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Port the main-line catalog, partitions, formats, and relevant tests. Carry over the current validation behavior and examples for Pydantic and Pandera with Pandas and Polars.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples.</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add the <code>catalog</code> extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers.</li>
 </ul>
 <p>Acceptance: catalog and validation tests pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean base wheel imports and runs without Pydantic. A missing or incompatible Pydantic produces the extra's installation error only when the catalog is imported. An installed compatible version enables catalog use.</p>
@@ -1590,7 +1590,7 @@
 <table>
 <thead>
 <tr>
-<th>From the eager beta or Quantics Toolkit</th>
+<th>From the eager beta</th>
 <th>Consolidated behavior</th>
 </tr>
 </thead>
@@ -1610,14 +1610,6 @@
 <tr>
 <td>Ignored <code>gather_tasks(backend=...)</code>, <code>@task(timeout=...)</code>, and <code>max_timeout_workers</code></td>
 <td>Use event-loop concurrency for async gathering. Expose deadline or cancellation options only with documented guarantees.</td>
-</tr>
-<tr>
-<td>Quantics <code>Parallel</code>, <code>create_task</code>, and the cache decorator</td>
-<td>Use Daglite's parallel and captured-call APIs and its computational cache. Document old and new argument and return behavior.</td>
-</tr>
-<tr>
-<td>Quantics catalog, validation, and logging imports</td>
-<td>Use the corresponding Daglite modules and install the relevant extras.</td>
 </tr>
 <tr>
 <td>Python 3.10 and existing cache directories</td>
