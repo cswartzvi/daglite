@@ -1,0 +1,86 @@
+# Migration plan
+
+Start from the `0.9.0b6` eager API and land the work in focused PRs on the path to the [target architecture](architecture.md). The [design decisions](design-decisions.md) explain the catalog extra, the Python 3.11 minimum, and the direct cutover from legacy datasets.
+
+The Phase 0 baseline uses Daglite main at `002c01d`. On macOS arm64, Daglite had 664 passing checks and 100% measured coverage with branch measurement enabled. Its public typing assertions passed with Pyright, mypy, Pyrefly, and ty, while wider checker runs exposed diagnostics outside that contract. Use this baseline to identify regressions alongside the new contract tests below.
+
+## Implementation PRs
+
+### 1. Baseline and lifecycle fixes
+
+- [ ] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks.
+- [ ] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends.
+- [ ] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary.
+
+Acceptance: startup and shutdown exceptions leave no active manager or processor behind. Each backend starts once per manager and every acquired resource is offered cleanup. A successful computation runs once when an observer raises.
+
+### 2. Add the catalog and validation
+
+- [ ] Confirm redistribution rights and attribution for source, tests, and examples before porting them.
+- [ ] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples.
+- [ ] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers.
+
+Acceptance: catalog and validation tests pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean base wheel imports and runs without Pydantic. A missing or incompatible Pydantic produces the extra's installation error only when the catalog is imported. An installed compatible version enables catalog use.
+
+### 3. Remove the legacy dataset runtime
+
+Depends on the catalog acceptance checks in PR 2.
+
+- [ ] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`.
+- [ ] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic.
+- [ ] Document direct replacements and the behavior change in the migration guide. Remove the unsupported remote dataset reporter with the rest of this path.
+
+Acceptance: an end-to-end workflow saves explicitly after both a computation and a cache hit. A failed catalog write reaches the caller. Runs using only tasks and backends have no hidden persistence or dataset queue. Existing output files are left in place.
+
+### 4. Events, plugin placement, and worker logging
+
+- [ ] Extract the event interface and replace the shared queue processor with a single coordinator dispatch path. Define typed envelopes, serialization, overflow handling, and graceful draining.
+- [ ] Define worker and coordinator plugin placement. Preserve registration identity when rebuilding a worker plugin.
+- [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
+- [ ] Move standard worker log forwarding into backend initialization. Port standalone logging configuration and instrumentation separately if that makes review easier.
+
+Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
+
+### 5. Backend contracts and process serialization
+
+- [ ] Add a shared conformance suite for inline, threads, and processes. Replace synthetic module registration with serialization at the process boundary.
+- [ ] Carry submission metadata through every backend. Document start methods, nested execution, pool ownership, worker loss, and cancellation capabilities.
+
+Acceptance: spawn runs representative decorated and plain callables without changing their function identity. Unsupported values fail clearly. Nested calls do not hang a saturated pool, metadata identifies the actual execution backend and parent task, and worker failures leave sessions reusable. Cover Windows and macOS spawn and the supported Linux multiprocessing contexts.
+
+### 6. Parallel APIs and task lifecycle
+
+- [ ] Add bounded ordered and unordered iteration, multi-input mapping, constant keyword arguments, and typed captured calls. Keep sync submission and event-loop concurrency explicit. A strict zip mismatch in a stream may be discovered after earlier calls have run.
+- [ ] Keep the existing list-returning `map_tasks` and `gather_tasks` behavior available, including input truncation. Remove the ignored async backend argument at the cutover. Apply task backend preferences only to explicit sync submission.
+- [ ] Separate stable task names and display labels. Define workflow configuration, nested session ownership, generator closing, and task terminal outcomes. Remove misleading timeout options until their replacement has a defined guarantee.
+- [ ] Evaluate Loky in a separate PR if the conformance suite or workload measurements justify it.
+
+Acceptance: large or lazy inputs stay within the in-flight limit even behind a slow first result. Early close and failures cancel queued work and clean up owned resources. Async cancellation and generator finalization restore context. Workflow configuration leaves the wrapped function's signature intact. Public typing checks exercise valid and invalid calls.
+
+### 7. Cache and incremental catalog writes
+
+Use separate PRs for these two workstreams.
+
+- [ ] Add the cache-specific store contract, atomic filesystem publication, type-tagged versioned keys, explicit fingerprints, TTL behavior, corruption recovery, and worker configuration.
+- [ ] Add targeted field or partition persistence and release. Distinguish unpersisted changes from evictable values and retain partition identities after eviction.
+
+Acceptance: concurrent cache readers see complete entries and custom stores reconstruct correctly or fail explicitly. Old cache entries have a documented cold-start path. A batch-processing example validates, persists, and releases one partition at a time. Failed writes leave affected values available for diagnosis or retry.
+
+### 8. Release readiness
+
+- [ ] Run platform checks alongside the work above and verify the final build on Linux, Windows, and macOS, including Python 3.11 and a current supported Python. Include free-threaded execution where practical.
+- [ ] Validate base and optional wheels, offline installation from a prepared wheelhouse, supported type checkers, and runnable ETL, Monte Carlo, and batch-processing examples.
+- [ ] Update the package description for eager execution, confirm licensing, review release automation, and write release notes and the migration guide.
+- [ ] Prepare a new prerelease version. Publishing requires separate approval.
+
+## Public API changes to call out
+
+| From the eager beta | Consolidated behavior |
+| --- | --- |
+| `load_dataset()`, `save_dataset()`, task dataset options, session `dataset_store`, and `DAGLITE_DATASET_STORE` | Load and save through a catalog, with explicit paths, selection, and error handling. |
+| Custom dataset classes, stores, drivers, format entry points, and dataset hooks | Use catalog readers and writers, format adapters, and catalog lifecycle callbacks. Move computational cache extensions to the cache store contract. |
+| Dataset path templates and task name templates | Use catalog path templates for persistence and keep task display labels distinct from the stable task name. |
+| Ignored `gather_tasks(backend=...)`, `@task(timeout=...)`, and `max_timeout_workers` | Use event-loop concurrency for async gathering. Expose deadline or cancellation options only with documented guarantees. |
+| Python 3.10 and existing cache directories | Upgrade to Python 3.11 or later for the consolidated line. Plan for cold caches when upgrading. |
+
+Release notes target `0.9.0b6` callers. Users of the older lazy API can refer to the eager beta as the intermediate migration reference. There is no deprecation cycle or legacy dataset reader in the consolidated package.
