@@ -1,0 +1,37 @@
+# Design decisions
+
+These decisions guide the [target architecture](architecture.md) and [migration plan](migration-plan.md). The implementation PRs can settle signatures and wire formats against the acceptance checks in the plan.
+
+## Keep eager calls and explicit submission
+
+The eager API in Daglite `0.9.0b6` is the starting point. Ordinary Python makes control flow and values visible to callers and type checkers. Retain the Future-based backend interface so scheduling, cancellation of queued work, and result collection have a common contract.
+
+Share a bounded scheduler across the sync parallel APIs. Keep event-loop concurrency separate from process and thread submission. Start with inline, thread, and standard-library process backends. Evaluate Loky after the common contract works across platforms. A separate batch engine would be justified by measurable gains from batching or memmapping.
+
+## Put durable writes at the catalog boundary
+
+Start with typed catalogs that can read and write through ordinary paths and custom handlers. Define save and export behavior, including how errors report partial success. Targeted persistence and eviction can then build on a tested contract.
+
+Today's worker dataset queue can acknowledge a request before the writer fails. Task-associated saving also skips the write when the task returns from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.
+
+## Require Pydantic for users of the catalog
+
+Pydantic is optional for Daglite and required for the catalog. `daglite[catalog]` installs supported Pydantic v2. A base install can run workflows, tasks, and parallel work without it. Importing the catalog with a missing or incompatible dependency fails with instructions to install the extra.
+
+Use Pydantic for annotation-based parsing and coercion, strict revalidation, and `Annotated` Pandera schemas. A single validation engine gives catalogs consistent behavior across environments. There is no runtime setting, discovery mechanism, or silent fallback. If a second engine becomes useful, make the choice explicit and define its behavior before introducing it.
+
+## Separate notification, policy, and logging
+
+One consumer dispatches notification events to coordinator plugins. That lets stateful handlers rely on serialized dispatch and gives shutdown a point at which it can confirm handler completion. Let synchronous hooks control policy where their contract allows it. Run observability outside task retry decisions.
+
+Send process-worker logs through the event path. Install forwarding at worker startup so standard library loggers work, and keep logging handlers and formatting under coordinator control. Build on the useful idea of named worker plugin configurations. Recreate only plugins explicitly placed in a worker, and leave coordinator state with its owner.
+
+## Treat cached results as disposable
+
+A cache key represents a computation and its inputs. A catalog represents application data. Keep the interfaces and on-disk lifecycles separate. Use a new key format and allow cold starts when old entries cannot be reused. Explicit versions and external-input fingerprints cover inputs Python introspection cannot reliably infer.
+
+## Set the Python floor and cut over directly
+
+Use Python 3.11 as the minimum for the consolidated line and backport typing features through `typing_extensions`. Verify the minimum version in CI and state the support change in release notes.
+
+Use the published `0.9.0b6` eager API as the migration baseline. Once the catalog replacement is usable, remove legacy dataset APIs and machinery directly. There is no deprecation release, compatibility shim, or legacy reader. Document the break and show callers where to make explicit writes. Existing data remains in place, and users can use the published beta to read it if needed. The consolidated build will have a new prerelease version.
