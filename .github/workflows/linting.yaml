@@ -10,11 +10,6 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - src/**
-      - tests/**
-      - .github/**
-      - pyproject.toml
 
 jobs:
   lint:
