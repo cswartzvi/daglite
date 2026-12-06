@@ -1,0 +1,72 @@
+# Daglite architecture
+
+Daglite runs typed Python workflows eagerly. A direct task call executes in the caller's context and returns a value, coroutine, or iterator according to the wrapped function. Python controls branching, iteration, and data flow. Applications submit work to a backend when they want concurrency and save results through a catalog when they want durable output.
+
+This document describes how Daglite will add catalogs and expand its parallel execution tools. See [design decisions](design-decisions.md) for the rationale and the [migration plan](migration-plan.md) for the order of changes.
+
+## Package boundaries
+
+```mermaid
+flowchart LR
+    App["Application code"] --> Runtime["Tasks, workflows, and sessions"]
+    App --> Parallel["Parallel API and backends"]
+    App --> Catalog["Catalog"]
+    App --> Instrument["Logging and instrumentation"]
+    Runtime --> Cache["Computational cache"]
+    Runtime --> Parallel
+    Runtime --> Hooks["Synchronous Pluggy hooks"]
+    Runtime --> Events["Events"]
+    Parallel --> Events
+    Runtime --> LoggingBridge["Worker logging integration"]
+    LoggingBridge --> Instrument
+    LoggingBridge --> Events
+    Catalog --> Adapters["Validation and format adapters"]
+```
+
+| Component | Responsibility |
+| --- | --- |
+| Tasks, workflows, and sessions | Tasks instrument calls and may cache results. Workflows provide typed entry points. Sessions own backends, plugin placement, and event delivery. |
+| Parallel API and backends | Submit plain callables and tasks, transport inputs and outputs, and manage concurrency. The submission and scheduling code is useful outside a workflow. |
+| Catalog | Declare, load, validate, and explicitly persist application data. Catalogs work without an active session. |
+| Validation and format adapters | Bind field annotations and formats to specific libraries without importing the workflow runtime. |
+| Events and hooks | Events carry notifications. Synchronous Pluggy hooks run where a caller explicitly allows a plugin to affect behavior. |
+| Logging and instrumentation | Configure standard Python logging and instrument calls outside Daglite. The runtime installs a separate bridge for process workers. |
+| Cache | Store disposable results of computations independently of application data. |
+
+These components ship in one distribution. The package root can re-export common APIs without initializing a plugin manager, mutating a format registry, configuring logging, or importing optional dependencies.
+
+Base Daglite supports Python 3.11 and later. Use `typing_extensions` where newer typing features are needed on 3.11. Keep the typed package marker and ship the catalog in the `daglite[catalog]` extra, which requires a supported Pydantic v2. Importing `daglite.catalog` without a compatible Pydantic raises an actionable `ImportError`. An already installed compatible version satisfies the requirement. Catalog validation always uses the same engine. Pandera, Pandas, Polars, and specialized file or backend integrations are opt-in. Base execution works without those packages or external services.
+
+## Catalogs and persistence
+
+Catalogs support typed fields, lazy loading, nested and folder catalogs, custom readers and writers, `FileFormat`, read and write modes, cross-field validation, `PartitionMap`, template-based partition identities, and `save_to()`. Support path-based I/O and Windows path handling. Validate selected values before writing. If a later write fails, report which writes already succeeded.
+
+The usual workflow receives task results on the coordinator, assigns them to a catalog, and saves explicitly. This gives a caller the same persistence path whether the result was computed or read from cache. A worker can own a catalog for explicitly assigned, disjoint output partitions on shared storage. The caller is responsible for allocating those destinations and handling retries. Tasks and backends have no implicit dataset writer.
+
+Add targeted field and partition persistence after the port. Releasing a persisted value should preserve its partition identity and avoid silently discarding dirty data. Define what release means for a write-only partition, where a reader is unavailable. Keep write selection, validation dependencies, and export behavior separate from eviction. Catalogs may expose local lifecycle callbacks at the read and write boundaries. Runtime integration can adapt those callbacks into events.
+
+## Execution and lifecycles
+
+Retain the Future-based backend contract and the inline, thread, and standard-library process backends. Futures stay at the submission boundary. Backend adapters own serialization and document which callables and values they accept. Direct calls stay eager even when a task has a submission preference.
+
+Use one bounded submission engine for ordered and unordered result iteration, with a separate async entry point for event-loop concurrency. The sync selection order is an explicit override, a task preference, then the session or standalone default. A nested call without an explicit override defaults to inline, and submission that would wait on the same saturated pool must fail clearly. Carry the actual backend, session ID, parent task ID, and map index across a submission. Keep the stable task name distinct from its invocation display label.
+
+Use a portable spawn baseline for process execution, with an explicit multiprocessing context where supported. Define stop and wait guarantees by backend. Cancelling queued work, ceasing to wait, and stopping work already running are distinct operations. A partially consumed stream should close its producer and release resources. Task context belongs to the work that resumes the generator and should be restored before yielding back to the caller.
+
+A workflow reuses an enclosing session by default. An explicit isolated session owns its own resources. Session options should be supplied separately from wrapped function arguments. Cleanup must cover partial initialization, cancellation, hook failure, and failure of another resource to stop. Track computation, persistence, and observation separately so an observer cannot trigger a retry of a successful computation.
+
+## Events, hooks, and logging
+
+Producers enqueue notifications for one coordinator consumer. Use typed envelopes with event and schema identity, session and task identity where available, worker identity, and timestamp. Payloads crossing a process boundary use an explicit, tested serialization contract. Document per-producer ordering, queue limits, and how serialization failures, overload, and worker loss are reported.
+
+On graceful shutdown, close submissions, stop or join producers as appropriate, and drain accepted events through completed handlers before final reporting. A flush is a barrier in the dispatch path. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. An explicitly placed worker plugin is reconstructed from configuration with a unique registration name and its own runtime state.
+
+User and library code can use `logging.getLogger(__name__)`. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Standalone helpers such as `log_session`, `log_step`, and `log_call` work without an active Daglite session.
+
+## Computational cache
+
+Start with a cache-specific interface and a filesystem store. Publish a value and its expiry metadata atomically, define concurrent-writer behavior, and report corrupt or incompatible entries as misses. Use versioned keys that distinguish input types and include qualified function identity. Expose explicit versions or input fingerprints for changes the cache cannot infer, such as external files and dependency versions.
+
+Worker reconstruction must preserve a custom store's behavior or fail clearly. Pickle-based stores are for trusted local cache locations. A cold cache is a supported upgrade path.
+
+Joblib batching, memmapping, typed artifact references, and distributed transports are follow-up work. An optional Loky adapter needs a demonstrated benefit and the same conformance checks as other backends. Geospatial and network algorithms stay outside Daglite.
