@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from queue import Queue
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from daglite._context import BackendContext
 from daglite._context import SubmitContext
+from daglite.backends.local import ProcessBackend
 from daglite.backends.local import _process_submit
 from daglite.backends.local import _ProcessSubmitContext
 from daglite.backends.manager import BackendManager
@@ -66,3 +71,39 @@ class TestProcessSubmitHelpers:
 
         assert result == 9
         assert SubmitContext._get() is None
+
+    def test_failed_process_start_releases_registered_queues(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queues: list[TrackedQueue] = []
+
+        class TrackedQueue(Queue):
+            def __init__(self) -> None:
+                super().__init__()
+                self.closed = False
+                queues.append(self)
+
+            def close(self) -> None:
+                self.closed = True
+
+        def fail_serialization(_context: BackendContext) -> dict[str, Any]:
+            raise ValueError("cannot serialize worker configuration")
+
+        monkeypatch.setattr(
+            ProcessBackend,
+            "_determine_mp_context",
+            staticmethod(lambda: SimpleNamespace(Queue=TrackedQueue)),
+        )
+        monkeypatch.setattr(BackendContext, "to_dict", fail_serialization)
+
+        with session() as ctx:
+            mgr = BackendManager.get_active()
+            assert ctx.event_processor is not None
+            assert ctx.dataset_processor is not None
+            with pytest.raises(ValueError, match="cannot serialize worker configuration"):
+                mgr.get("process")
+
+            assert len(queues) == 2
+            assert all(q.closed for q in queues)
+            assert not ctx.event_processor._sources
+            assert not ctx.dataset_processor._sources

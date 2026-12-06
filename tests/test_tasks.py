@@ -14,11 +14,13 @@ from daglite import session
 from daglite import task
 from daglite._context import TaskContext
 from daglite.exceptions import TaskError
+from daglite.plugins.hooks.markers import hook_impl
 from daglite.tasks import AsyncTask
 from daglite.tasks import AsyncTaskStream
 from daglite.tasks import SyncTask
 from daglite.tasks import SyncTaskStream
 
+from .examples.plugins import SerializablePlugin
 from .examples.tasks import add
 from .examples.tasks import async_add
 from .examples.tasks import async_broken
@@ -446,6 +448,33 @@ class TestRetries:
             result = asyncio.run(async_flaky(x=5))
             assert result == 50
             assert call_count == 2
+
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    def test_completion_hook_failure_does_not_retry(self, is_async: bool) -> None:
+        class FailingCompletionHook(SerializablePlugin):
+            @hook_impl
+            def after_node_execute(self) -> None:
+                raise ValueError("completion hook failed")
+
+        calls = 0
+
+        def compute() -> int:
+            nonlocal calls
+            calls += 1
+            return calls
+
+        @task(retries=2)
+        async def async_compute() -> int:
+            return compute()
+
+        with session(plugins=FailingCompletionHook()):
+            with pytest.raises(ValueError, match="completion hook failed"):
+                if is_async:
+                    asyncio.run(async_compute())
+                else:
+                    task(retries=2)(compute)()
+
+        assert calls == 1
 
 
 # region Streaming tasks

@@ -46,6 +46,9 @@ class BackendManager:
 
         self._session = session
         self._settings = settings
+        self._lock = threading.RLock()
+        self._closed = False
+        self._shutdown: tuple[int, threading.Event] | None = None
         self._backends: dict[str, Backend] = {}
         self._backend_types: dict[str, type[Backend]] = {
             "inline": InlineBackend,
@@ -80,9 +83,11 @@ class BackendManager:
         return self._active.set(self)
 
     def deactivate(self, token: Token[BackendManager | None]) -> None:
-        """Stop backends and restore the previous manager."""
+        """Close this manager, stop its backends, and restore the previous manager."""
         try:
-            self.stop()
+            with self._lock:
+                self._closed = True
+            self._stop_backends(wait_for_shutdown=True)
         finally:
             self._active.reset(token)
 
@@ -122,7 +127,7 @@ class BackendManager:
             A started `Backend` instance.
 
         Raises:
-            BackendError: If the name is not recognized.
+            BackendError: If the name is not recognized or the manager is shutting down.
         """
         from daglite.exceptions import BackendError
 
@@ -132,20 +137,24 @@ class BackendManager:
         # At this point a backend name must be resolved from session or settings.
         assert backend_name is not None
 
-        if backend_name not in self._backends:
-            try:
-                backend_class = self._backend_types[backend_name]
-            except KeyError:
-                raise BackendError(
-                    f"Unknown backend '{backend_name}'; "
-                    f"available: {sorted(set(self._backend_types.keys()))}"
-                ) from None
+        with self._lock:
+            if self._closed or self._shutdown is not None:
+                raise BackendError("Backend manager is stopping or closed.")
 
-            backend_instance = backend_class()
-            backend_instance.start(self._session)
-            self._backends[backend_name] = backend_instance
+            if backend_name not in self._backends:
+                try:
+                    backend_class = self._backend_types[backend_name]
+                except KeyError:
+                    raise BackendError(
+                        f"Unknown backend '{backend_name}'; "
+                        f"available: {sorted(self._backend_types)}"
+                    ) from None
 
-        return self._backends[backend_name]
+                backend_instance = backend_class()
+                backend_instance.start(self._session)
+                self._backends[backend_name] = backend_instance
+
+            return self._backends[backend_name]
 
     def register(self, name: str, backend_class: type[Backend]) -> None:
         """
@@ -158,10 +167,52 @@ class BackendManager:
             name: Backend name (used in `map_tasks(backend=...)`.
             backend_class: A `Backend` subclass.
         """
-        self._backend_types[name] = backend_class
+        with self._lock:
+            self._backend_types[name] = backend_class
 
     def stop(self) -> None:
-        """Stop all started backends and clear the cache."""
-        for backend in self._backends.values():
-            backend.stop()
-        self._backends.clear()
+        """
+        Attempt to stop every backend, then raise the first shutdown error, if any.
+
+        If another call is already stopping the backends, return immediately.
+        """
+        self._stop_backends(wait_for_shutdown=False)
+
+    def _stop_backends(self, *, wait_for_shutdown: bool) -> None:
+        """Stop the backends or, for session teardown, wait for an existing shutdown."""
+        caller = threading.get_ident()
+        with self._lock:
+            if self._shutdown is None:
+                owner, finished = caller, threading.Event()
+                self._shutdown = owner, finished
+                backends = self._backends
+                self._backends = {}
+            else:
+                owner, finished = self._shutdown
+                backends = None
+
+        if backends is None:
+            # Only the session owner waits. A recursive call cannot wait for itself.
+            if wait_for_shutdown and owner != caller:
+                finished.wait()
+            return
+
+        # A backend may wait for a worker that also calls get(). Leave the lock
+        # free so that the worker can see that shutdown has started.
+        first_error: BaseException | None = None
+        try:
+            for name, backend in backends.items():
+                try:
+                    backend.stop()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    else:
+                        logger.exception("Failed to stop backend %r", name)
+
+            if first_error is not None:
+                raise first_error
+        finally:
+            with self._lock:
+                self._shutdown = None
+                finished.set()

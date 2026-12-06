@@ -30,9 +30,12 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator
+from collections.abc import Callable
 from collections.abc import Iterator
+from contextlib import ExitStack
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
+from functools import partial
 from typing import Any
 
 from pluggy import PluginManager
@@ -229,14 +232,27 @@ def _processors_context(ctx: SessionContext) -> Iterator[None]:
 
     mgr = BackendManager(session=ctx, settings=ctx.settings)
     token = mgr.activate()
-    _start_processors(ctx)
-    t0 = time.perf_counter()
-    ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
     try:
-        yield
+        _start_processors(ctx)
+        t0 = time.perf_counter()
+        ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
+        body_failed = False
+        try:
+            yield
+        except BaseException:
+            body_failed = True
+            raise
+        finally:
+            duration = time.perf_counter() - t0
+            try:
+                ctx.plugin_manager.hook.after_session_end(
+                    session_id=ctx.session_id, duration=duration
+                )
+            except Exception:
+                if not body_failed:
+                    raise
+                logger.exception("Session end hook failed while handling a session error")
     finally:
-        duration = time.perf_counter() - t0
-        ctx.plugin_manager.hook.after_session_end(session_id=ctx.session_id, duration=duration)
         _stop_processors(ctx, mgr, token)
 
 
@@ -250,20 +266,18 @@ def _start_processors(ctx: SessionContext) -> None:
 
 def _stop_processors(ctx: SessionContext, mgr: Any, token: Any) -> None:
     """Stops background processors and backends, flushing pending work."""
-    # Stop backends first — they may have queues that feed the processors.
+    with ExitStack() as cleanup:
+        if ctx.event_processor is not None:  # pragma: no branch
+            cleanup.callback(_stop_resource, "event processor", ctx.event_processor.stop)
+        if ctx.dataset_processor is not None:  # pragma: no branch
+            cleanup.callback(_stop_resource, "dataset processor", ctx.dataset_processor.stop)
+        # Backends may have queues feeding the processors, so stop them first.
+        cleanup.callback(_stop_resource, "backend manager", partial(mgr.deactivate, token))
+
+
+def _stop_resource(name: str, stop: Callable[[], None]) -> None:
+    """Log ordinary cleanup errors without replacing a session error."""
     try:
-        mgr.deactivate(token)
+        stop()
     except Exception:
-        logger.exception("Failed to stop backend manager")
-
-    if ctx.dataset_processor is not None:  # pragma: no branch
-        try:
-            ctx.dataset_processor.stop()
-        except Exception:  # pragma: no cover - cleanup guard
-            logger.exception("Failed to stop dataset processor")
-
-    if ctx.event_processor is not None:  # pragma: no branch
-        try:
-            ctx.event_processor.stop()
-        except Exception:  # pragma: no cover - cleanup guard
-            logger.exception("Failed to stop event processor")
+        logger.exception("Failed to stop %s", name)

@@ -159,7 +159,8 @@ def task(  # noqa: D417
         backend: Backend name for parallel operations. If `None`, inherits from either the active
             session or the default settings backend.
 
-        retries: Number of automatic task retries on failure.
+        retries: Number of automatic retries if the wrapped function raises. Errors in
+            cache writes, dataset writes, or completion hooks do not retry the function.
 
         timeout: Max execution time in seconds.
 
@@ -561,19 +562,19 @@ class SyncTask(_BaseTask[P, R]):
                     hook.before_node_retry(**common, error=last_error, attempt=attempt)
                 try:
                     result = self.func(*args, **kwargs)
-                    elapsed = time.perf_counter() - t0
-                    self._try_write_cache(cache_key, result, data.cache_store)
-                    self._try_save_dataset(metadata, result, data.dataset_store, hook)
-
-                    hook.after_node_execute(**common, duration=elapsed, result=result)
-                    if attempt > 0:
-                        hook.after_node_retry(**common, attempt=attempt, succeeded=True)
-                    return result
-
                 except Exception as exc:
                     if attempt > 0:
                         hook.after_node_retry(**common, attempt=attempt, succeeded=False)
                     last_error = exc
+                    continue
+
+                elapsed = time.perf_counter() - t0
+                self._try_write_cache(cache_key, result, data.cache_store)
+                self._try_save_dataset(metadata, result, data.dataset_store, hook)
+                hook.after_node_execute(**common, duration=elapsed, result=result)
+                if attempt > 0:
+                    hook.after_node_retry(**common, attempt=attempt, succeeded=True)
+                return result
 
             # All attempts failed; fire the error hook and raise the last exception.
             elapsed = time.perf_counter() - t0
@@ -701,19 +702,19 @@ class AsyncTask(_BaseTask[P, R]):
                     hook.before_node_retry(**common, error=last_error, attempt=attempt)
                 try:
                     result = await self.func(*args, **kwargs)
-                    elapsed = time.perf_counter() - t0
-                    await self._try_write_cache(cache_key, result, data.cache_store)
-                    self._try_save_dataset(metadata, result, data.dataset_store, hook)
-
-                    hook.after_node_execute(**common, duration=elapsed, result=result)
-                    if attempt > 0:
-                        hook.after_node_retry(**common, attempt=attempt, succeeded=True)
-                    return result
-
                 except Exception as exc:
                     if attempt > 0:
                         hook.after_node_retry(**common, attempt=attempt, succeeded=False)
                     last_error = exc
+                    continue
+
+                elapsed = time.perf_counter() - t0
+                await self._try_write_cache(cache_key, result, data.cache_store)
+                self._try_save_dataset(metadata, result, data.dataset_store, hook)
+                hook.after_node_execute(**common, duration=elapsed, result=result)
+                if attempt > 0:
+                    hook.after_node_retry(**common, attempt=attempt, succeeded=True)
+                return result
 
             # All attempts failed; fire the error hook and raise the last exception.
             elapsed = time.perf_counter() - t0

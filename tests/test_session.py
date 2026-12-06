@@ -9,14 +9,40 @@ from pathlib import Path
 import pytest
 
 from daglite._context import SessionContext
+from daglite.backends.manager import BackendManager
 from daglite.cache.store import CacheStore
+from daglite.datasets.processor import DatasetProcessor
+from daglite.exceptions import BackendError
+from daglite.plugins.hooks.markers import hook_impl
 from daglite.session import _resolve_cache_store
 from daglite.session import async_session
 from daglite.session import session
 from daglite.settings import DagliteSettings
 
+from .examples.plugins import SerializablePlugin
 from .examples.tasks import add
 from .examples.tasks import async_add
+
+
+class _FailingSessionHook(SerializablePlugin):
+    def __init__(self, fail_at: str) -> None:
+        super().__init__()
+        self.fail_at = fail_at
+
+    @hook_impl
+    def before_session_start(self) -> None:
+        ctx = SessionContext._get()
+        assert ctx is not None
+        self.context = ctx
+        self.manager = BackendManager.get_active()
+        self.backend = self.manager.get("thread")
+        if self.fail_at == "startup":
+            raise RuntimeError("startup hook failed")
+
+    @hook_impl
+    def after_session_end(self) -> None:
+        if self.fail_at == "shutdown":
+            raise RuntimeError("shutdown hook failed")
 
 
 class TestSessionLifecycle:
@@ -41,6 +67,79 @@ class TestSessionLifecycle:
             with session():
                 raise RuntimeError("test")
         assert SessionContext._get() is None
+
+    @pytest.mark.parametrize("fail_at", ["startup", "shutdown"])
+    def test_hook_failure_releases_resources(self, fail_at: str) -> None:
+        plugin = _FailingSessionHook(fail_at)
+        with session() as outer:
+            outer_manager = BackendManager.get_active()
+            with pytest.raises(RuntimeError, match=f"{fail_at} hook failed"):
+                with session(plugins=plugin):
+                    assert fail_at == "shutdown"
+
+            event_processor = plugin.context.event_processor
+            dataset_processor = plugin.context.dataset_processor
+            assert event_processor is not None
+            assert dataset_processor is not None
+            try:
+                assert event_processor._thread is None
+                assert dataset_processor._thread is None
+                assert not plugin.backend._started
+                assert SessionContext._get() is outer
+                assert BackendManager.get_active() is outer_manager
+                with pytest.raises(BackendError, match="closed"):
+                    plugin.manager.get("thread")
+            finally:
+                plugin.manager.stop()
+                dataset_processor.stop()
+                event_processor.stop()
+
+    def test_partial_processor_startup_releases_resources(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        contexts: list[SessionContext] = []
+
+        def fail_start(_processor: DatasetProcessor) -> None:
+            ctx = SessionContext._get()
+            assert ctx is not None
+            contexts.append(ctx)
+            raise RuntimeError("cannot start dataset processor")
+
+        with session() as outer:
+            outer_manager = BackendManager.get_active()
+            monkeypatch.setattr(DatasetProcessor, "start", fail_start)
+            with pytest.raises(RuntimeError, match="cannot start dataset processor"):
+                with session():
+                    pytest.fail("Session entered after failed startup")
+
+            event_processor = contexts[0].event_processor
+            assert event_processor is not None
+            try:
+                assert event_processor._thread is None
+                assert SessionContext._get() is outer
+                assert BackendManager.get_active() is outer_manager
+            finally:
+                event_processor.stop()
+
+    def test_shutdown_hook_does_not_mask_body_failure(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        plugin = _FailingSessionHook("shutdown")
+
+        # Run in a separate context so a broken manager cannot leak to other tests.
+        async def run() -> None:
+            try:
+                async with async_session(plugins=plugin):
+                    raise ValueError("workflow failed")
+            finally:
+                plugin.manager.stop()
+                for proc in (plugin.context.dataset_processor, plugin.context.event_processor):
+                    if proc is not None:
+                        proc.stop()
+
+        with pytest.raises(ValueError, match="workflow failed"):
+            asyncio.run(run())
+        assert "shutdown hook failed" in caplog.text
 
 
 class TestSessionAttributes:
