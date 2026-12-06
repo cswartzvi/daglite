@@ -1,4 +1,5 @@
 import subprocess
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,10 @@ def test_assert_types(checker: str, subcommand: str) -> None:
     # Common tests for all type checkers
     directory = Path(__file__).parent
     files = [
-        (directory / name).as_posix()
-        for name in ("assert_type_all.py", "pydantic_validate.py", "pandera_validate.py")
+        (directory / name).as_posix() for name in ("assert_type_all.py", "pydantic_validate.py")
     ]
+    if find_spec("polars") is not None:
+        files.append((directory / "pandera_validate.py").as_posix())
 
     # Checker-specific tests (if they exist)
     checker_file = directory / f"assert_type_{checker}.py"

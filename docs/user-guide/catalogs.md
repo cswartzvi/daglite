@@ -49,6 +49,8 @@ Use `subcatalog_field()` to group fields under a shared context. Use `folder_fie
 
 Install `daglite[catalog,pandera,pandas]` or `daglite[catalog,pandera,polars]` for the backend you use. Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
 
+Use standard CPython for the Polars extra on Python 3.14. Polars 2.2 does not publish a wheel for the free-threaded Python 3.14 build.
+
 ```python
 from typing import Annotated
 

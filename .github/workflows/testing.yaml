@@ -46,11 +46,18 @@ jobs:
 
       - name: Install dependencies
         if: matrix.python-version != '3.10'
-        run: uv sync --locked --all-extras --dev --group test
+        # Polars does not publish wheels for free-threaded Python 3.14.
+        run: >-
+          uv sync --locked --all-extras --dev --group test
+          ${{ matrix.python-version == '3.14t' && '--no-extra polars' || '' }}
 
       - name: Run tests
         if: matrix.python-version != '3.10'
-        run: uv run --no-sync pytest --cov --cov-branch --cov-report=xml --cov-report=term -v
+        run: >-
+          uv run --no-sync pytest --cov --cov-branch --cov-report=xml --cov-report=term -v
+          ${{ matrix.python-version == '3.14t' && '--ignore=src/daglite/integrations/pandera/polars.py' || '' }}
+          ${{ matrix.python-version == '3.14t' && '--ignore=tests/integrations/test_pandera_polars.py' || '' }}
+          ${{ matrix.python-version == '3.14t' && '--ignore=tests/typing/pandera_validate.py' || '' }}
 
       # Upload coverage reports to Codecov for latest Python on Ubuntu only
       - name: Upload coverage reports to Codecov
