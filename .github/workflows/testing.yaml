@@ -30,11 +30,25 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
 
+      # Keep the existing required check names during the Python floor transition.
+      - name: Verify Python 3.10 is rejected
+        if: matrix.python-version == '3.10'
+        shell: bash
+        run: |
+          if uv sync --locked --python 3.10 --no-python-downloads > python-floor.log 2>&1; then
+            echo 'Expected Daglite to reject Python 3.10'
+            exit 1
+          fi
+          cat python-floor.log
+          grep -F 'incompatible with the project' python-floor.log
+
       - name: Install dependencies
-        run: uv sync --all-extras --dev --group test
+        if: matrix.python-version != '3.10'
+        run: uv sync --locked --all-extras --dev --group test
 
       - name: Run tests
-        run: uv run pytest --cov --cov-branch --cov-report=xml --cov-report=term -v
+        if: matrix.python-version != '3.10'
+        run: uv run --no-sync pytest --cov --cov-branch --cov-report=xml --cov-report=term -v
 
       # Upload coverage reports to Codecov for latest Python on Ubuntu only
       - name: Upload coverage reports to Codecov

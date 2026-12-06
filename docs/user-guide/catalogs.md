@@ -1,0 +1,92 @@
+# Catalogs
+
+A catalog declares where data comes from and where it can be saved. Fields load on first access, validate against their type annotations, and cache their values. Catalogs are usable from ordinary Python code, including outside a Daglite session.
+
+```sh
+pip install 'daglite[catalog]'
+```
+
+To try catalogs from a source checkout before the next release, run
+`pip install -e '.[catalog]'` from the repository root.
+
+## Read inputs and save an output
+
+```python
+from pathlib import Path
+
+from daglite.catalog import Catalog, file_field
+
+
+def read_measurements(path: str) -> list[int]:
+    return [int(line) for line in Path(path).read_text().splitlines()]
+
+
+def write_total(total: int, path: str) -> None:
+    Path(path).write_text(f"{total}\n")
+
+
+class Measurements(Catalog):
+    readings: list[int] = file_field("{root}/readings.txt", reader=read_measurements, mode="read")
+    total: int = file_field("{root}/total.txt", writer=write_total, mode="write")
+
+
+data = Measurements.load({"root": "data"})
+data.total = sum(data.readings)
+data.save()
+```
+
+Here, `data/readings.txt` contains one integer per line. Loading the catalog binds the paths. Reading `data.readings` opens the input file, and `data.save()` writes the assigned total. Calling `save_to({"root": "another-directory"})` exports writable values to a different location. Readers and writers own any directory creation and file format details.
+
+Ordinary saves validate the selected values before writing. If a later writer fails, `CatalogSaveError` reports the failed field and the fields that already completed. Use `catalog_field()` for callable readers or writers that take the catalog parameters directly, and `catalog_validator()` to validate across fields.
+
+## Organize related files
+
+Use `subcatalog_field()` to group fields under a shared context. Use `folder_field()` to give a child catalog a path prefix. Within a folder, file paths and glob patterns are relative to that prefix.
+
+`partition_field()` discovers files from a glob. `partition_template_field()` uses typed keys extracted from filenames, such as the integer year in `report-{year:04d}.csv`. Both expose a `PartitionMap` whose values load on demand. Writing a new partition requires a writer and a destination that the declaration can resolve. The map preserves the original path or template key during a save.
+
+## Validate DataFrames
+
+Install `daglite[catalog,pandera,pandas]` or `daglite[catalog,pandera,polars]` for the backend you use. Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
+
+```python
+from typing import Annotated
+
+import pandas as pd
+import pandera.pandas as pa
+
+from daglite.catalog import Catalog, file_field
+from daglite.catalog.formats.pandas import pandas_csv
+from daglite.integrations.pandera import PanderaValidator
+
+
+class ReadingSchema(pa.DataFrameModel):
+    reading: int = pa.Field(ge=0)
+
+
+Readings = Annotated[pd.DataFrame, PanderaValidator(ReadingSchema)]
+
+
+class ReadingFiles(Catalog):
+    readings: Readings = file_field("{root}/readings.csv", format=pandas_csv, mode="read")
+```
+
+The field checks the schema when loaded and when explicitly validated. With Polars, use the corresponding Pandera backend and reader.
+
+```python
+from typing import Annotated
+
+import pandera.polars as pa
+import polars as pl
+
+from daglite.catalog import Catalog, file_field
+from daglite.integrations.pandera import PanderaValidator
+
+
+schema = pa.DataFrameSchema({"reading": pa.Column(int, pa.Check.ge(0))})
+Readings = Annotated[pl.DataFrame, PanderaValidator(schema)]
+
+
+class PolarsReadingFiles(Catalog):
+    readings: Readings = file_field("{root}/readings.csv", reader=pl.read_csv, mode="read")
+```
