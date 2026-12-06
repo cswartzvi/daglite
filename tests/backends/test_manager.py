@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from threading import Event
 
 import pytest
 
 from daglite._context import BackendContext
+from daglite._context import SessionContext
 from daglite.backends.base import Backend
 from daglite.backends.local import InlineBackend
 from daglite.backends.local import ThreadBackend
@@ -144,6 +146,7 @@ class TestBackendManager:
 
             class WaitingBackend(_StubBackend):
                 def _stop(self) -> None:
+                    pool.submit(mgr.stop).result(timeout=5)
                     lookup = pool.submit(mgr.get, "inline")
                     with pytest.raises(BackendError, match="stopping"):
                         lookup.result(timeout=5)
@@ -155,6 +158,49 @@ class TestBackendManager:
         # An explicit stop still permits reuse outside a closed session.
         assert isinstance(mgr.get("inline"), InlineBackend)
         mgr.stop()
+
+    def test_session_waits_for_concurrent_backend_shutdown(self) -> None:
+        ready: Future[tuple[BackendManager, SessionContext]] = Future()
+        leaving_session = Event()
+        exit_session = Event()
+        stopping_backend = Event()
+        finish_shutdown = Event()
+
+        class BlockingBackend(_StubBackend):
+            def _stop(self) -> None:
+                stopping_backend.set()
+                assert finish_shutdown.wait(timeout=5)
+
+        def run_session() -> None:
+            with session() as ctx:
+                mgr = BackendManager.get_active()
+                mgr.register("blocking", BlockingBackend)
+                mgr.get("blocking")
+                ready.set_result((mgr, ctx))
+                assert exit_session.wait(timeout=5)
+                leaving_session.set()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            running = pool.submit(run_session)
+            try:
+                mgr, ctx = ready.result(timeout=5)
+                assert ctx.event_processor is not None
+                assert ctx.dataset_processor is not None
+                stopping = pool.submit(mgr.stop)
+                assert stopping_backend.wait(timeout=5)
+                exit_session.set()
+                assert leaving_session.wait(timeout=5)
+                with pytest.raises(FutureTimeout):
+                    running.result(timeout=0.25)
+                assert ctx.event_processor._running
+                assert ctx.dataset_processor._running
+            finally:
+                exit_session.set()
+                finish_shutdown.set()
+            stopping.result(timeout=5)
+            running.result(timeout=5)
+            assert not ctx.event_processor._running
+            assert not ctx.dataset_processor._running
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:
