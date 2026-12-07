@@ -169,7 +169,7 @@ class TestValidate:
 
         assert inspect.signature(decorated) == inspect.signature(fn)
         assert decorated.__name__ == "fn"
-        assert decorated.raw_function is fn  # ty: ignore[missing-attribute]  # pyright: ignore[reportFunctionMemberAccess]
+        assert decorated.raw_function is fn  # ty: ignore[unresolved-attribute]  # pyright: ignore[reportFunctionMemberAccess]
 
     def test_function_exceptions_propagate(self):
         failure = RuntimeError("failed processing")
@@ -196,7 +196,7 @@ class TestValidate:
     def test_async_return_validation(self):
         @validate
         async def fn() -> int:
-            return "bad"  # ty: ignore[invalid-explicit-return]  # pyright: ignore[reportReturnType]
+            return "bad"  # ty: ignore[invalid-return-type]  # pyright: ignore[reportReturnType]
 
         with pytest.raises(ValidationError):
             asyncio.run(fn())
