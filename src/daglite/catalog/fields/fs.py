@@ -10,7 +10,7 @@ import posixpath
 import re
 from collections.abc import Iterator
 from collections.abc import MutableMapping
-from typing import Any, Callable, Generic, Literal, TypeVar, cast
+from typing import Any, Callable, Concatenate, Generic, Literal, TypeVar, cast
 
 from typing_extensions import TypeVar as DefaultTypeVar
 from typing_extensions import override
@@ -95,8 +95,8 @@ class _FolderCatalogField(_SubcatalogField):
 def file_field(
     template: str,
     *,
-    reader: Callable[[str], R] | None = None,
-    writer: Callable[[R, str], None] | None = None,
+    reader: Callable[Concatenate[str, ...], R] | None = None,
+    writer: Callable[Concatenate[R, str, ...], None] | None = None,
     format: FileFormat[str, R] | None = None,
     mode: Literal["read", "write", "both"] = "both",
     reader_args: dict[str, Any] | None = None,
@@ -116,8 +116,9 @@ def file_field(
     Args:
         template: Path template, e.g. `"{base}/{name}.csv"`.  Named placeholders are resolved
             from the context dict.  Positional placeholders are not allowed.
-        reader: Callable `(path: str) -> value`.
-        writer: Optional callable `(value, path: str) -> None`.
+        reader: Callable receiving the path, followed by any supplied `reader_args`.
+        writer: Optional callable receiving the value and path, followed by any supplied
+            `writer_args`.
         format: Optional reusable :class:`~daglite.catalog.formats.FileFormat`.
             Mutually exclusive with *reader*/*writer*.
         mode: `"read"` suppresses writer; `"write"` suppresses reader; `"both"` keeps both.
@@ -151,8 +152,8 @@ class _FileCatalogField(BaseFieldSentinel):
         self,
         template: str,
         *,
-        reader: Callable[[str], R] | None,
-        writer: Callable[[R, str], None] | None,
+        reader: Callable[Concatenate[str, ...], R] | None,
+        writer: Callable[Concatenate[R, str, ...], None] | None,
         format: FileFormat[str, R] | None,
         mode: Literal["read", "write", "both"],
         reader_args: dict[str, Any] | None,
@@ -195,13 +196,9 @@ class _FileCatalogField(BaseFieldSentinel):
 
         # Eagerly validate reader_args / writer_args signatures when possible.
         if reader_args and self._effective_reader is not None:
-            _validate_extra_kwargs(
-                self._effective_reader, reader_args, kind="reader", field_name="<file_field>"
-            )
+            _validate_extra_kwargs(self._effective_reader, reader_args, positional=1, kind="reader")
         if writer_args and self._effective_writer is not None:
-            _validate_extra_kwargs(
-                self._effective_writer, writer_args, kind="writer", field_name="<file_field>"
-            )
+            _validate_extra_kwargs(self._effective_writer, writer_args, positional=2, kind="writer")
 
         self._format_params: frozenset[str] = _collect_format_params(template)
 
@@ -231,23 +228,35 @@ class _FileCatalogField(BaseFieldSentinel):
         # Defines a writer that resolves the template and applies instrumentation
         writer_fn = self._effective_writer  # For type checker narrowing
         writer: Callable[[Any, CatalogContext], None] | None = None
+        prepare_writer: Callable[[Any, CatalogContext, bool], Callable[[], None]] | None = None
         if writer_fn is not None:
 
-            def write(value: Any, ctx: CatalogContext) -> None:
+            def prepare(value: Any, ctx: CatalogContext, _exporting: bool) -> Callable[[], None]:
                 path = path_spec.resolve(ctx)
-                if self._log:
-                    label = f"file {name!r}{self._format_display} {_display_path(path)}"
-                    with instrument_context(logger=logger, label=label, verb=("saving", "saved")):
+
+                def write_file() -> None:
+                    if self._log:
+                        label = f"file {name!r}{self._format_display} {_display_path(path)}"
+                        with instrument_context(
+                            logger=logger, label=label, verb=("saving", "saved")
+                        ):
+                            writer_fn(value, path, **self._writer_args)
+                    else:
                         writer_fn(value, path, **self._writer_args)
-                else:
-                    writer_fn(value, path, **self._writer_args)
+
+                return write_file
+
+            def write(value: Any, ctx: CatalogContext) -> None:
+                prepare(value, ctx, False)()
 
             writer = write
+            prepare_writer = prepare
 
         return CatalogFieldInfo(
             reader=reader,
             writer=writer,
             path=path_spec,
+            prepare_writer=prepare_writer,
         )
 
 
@@ -325,6 +334,7 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
         self._cache: dict[K, T] = {}
         self._value_adapter: Any = None
         self._key_adapter: Any = None
+        self._binding: tuple[Any, ...] | None = None
         self._suffix_index: dict[str, list[K]] = collections.defaultdict(list)
         self._destination_index: dict[str, set[K]] = collections.defaultdict(set)
 
@@ -342,7 +352,10 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
         canonical = self._resolve_key(key)
         if canonical not in self._cache:
             assert self._reader is not None
-            self._cache[canonical] = self._reader(self._paths[canonical])
+            value = self._reader(self._paths[canonical])
+            if self._value_adapter is not None:
+                value = self._value_adapter.validate_python(value)
+            self._cache[canonical] = value
         return self._cache[canonical]
 
     def __setitem__(self, key: K, value: T) -> None:
@@ -510,21 +523,24 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
         def validator(value: PartitionMap[T, K]) -> PartitionMap[T, K]:
             if not isinstance(value, PartitionMap):  # pragma: no cover
                 raise ValueError(f"Expected PartitionMap, got {type(value).__name__!r}")
-            if value._value_adapter is value_adapter and value._key_adapter is key_adapter:
+            if value._binding is not None:
+                if value._binding != args:
+                    raise ValueError(
+                        "PartitionMap is already bound to a different key or value type"
+                    )
                 return value
             if key_adapter is not None:
                 for key in value:
                     key_adapter.validate_python(key, strict=True)
-            original_reader = value._reader
-            if original_reader is not None and value_adapter is not None:
-                reader_adapter = value_adapter
-
-                def validating_reader(path: str) -> Any:
-                    return reader_adapter.validate_python(original_reader(path))
-
-                value._reader = validating_reader
+            if value_adapter is not None:
+                # Coerce only values already in memory. Install nothing if any entry fails.
+                cache = {
+                    key: value_adapter.validate_python(item) for key, item in value._cache.items()
+                }
+                value._cache = cache
             value._value_adapter = value_adapter
             value._key_adapter = key_adapter
+            value._binding = args
             return value
 
         return pydantic_core.core_schema.no_info_plain_validator_function(validator)
@@ -889,35 +905,21 @@ def _validate_extra_kwargs(
     callable_: Callable[..., Any],
     kwargs: dict[str, Any],
     *,
+    positional: int,
     kind: str,
-    field_name: str,
 ) -> None:
-    """Raise TypeError if *kwargs* contains keys not accepted by *callable_*."""
+    """Raise TypeError if the positional inputs and extra keywords cannot bind."""
     try:
         sig = inspect.signature(callable_)
     except (ValueError, TypeError):
         return
-    has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-    if has_var_keyword:
-        return
-    accepted = {
-        name
-        for name, p in sig.parameters.items()
-        if p.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL)
-        # NOTE: Exclude required positional params — they are always passed positionally by the
-        # caller, so including them in reader_args/writer_args would cause a runtime
-        # "multiple values for argument" TypeError.
-        and not (
-            p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
-            and p.default is inspect.Parameter.empty
-        )
-    }
-    unexpected = set(kwargs) - accepted
-    if unexpected:
+    try:
+        sig.bind(*([None] * positional), **kwargs)
+    except TypeError as exc:
         raise TypeError(
-            f"Catalog field {field_name!r}: {kind} does not accept keyword argument(s) "
-            f"{sorted(unexpected)}. Accepted: {sorted(accepted)}."
-        )
+            f"file_field() {kind} does not accept keyword argument(s) {sorted(kwargs)} "
+            f"with {positional} positional arguments: {exc}"
+        ) from exc
 
 
 def _wrap_partition_reader(

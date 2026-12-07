@@ -38,9 +38,10 @@ class CatalogFieldInfo:
             preserve source paths for save() and rebase only for save_to().
         path: Optional filesystem path specification. It owns path validation, export
             eligibility, and folder-prefix composition; generic catalog code delegates to it.
+        allow_save: Whether a nested catalog can save to its original location.
     """
 
-    __slots__ = ("reader", "writer", "path", "_prepare_writer")
+    __slots__ = ("reader", "writer", "path", "_prepare_writer", "allow_save")
 
     def __init__(
         self,
@@ -48,11 +49,14 @@ class CatalogFieldInfo:
         writer: Callable[[Any, CatalogContext], None] | None = None,
         path: PathTemplate | None = None,
         prepare_writer: Callable[[Any, CatalogContext, bool], Callable[[], None]] | None = None,
+        *,
+        allow_save: bool = True,
     ) -> None:
         self.reader = reader
         self.writer = writer
         self.path = path
         self._prepare_writer = prepare_writer
+        self.allow_save = allow_save
 
     def prepare_write(
         self, value: Any, context: CatalogContext, *, exporting: bool = False

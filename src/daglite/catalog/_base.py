@@ -10,6 +10,7 @@ from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
+from inspect import getattr_static
 from typing import Any, ClassVar, Literal
 
 from typing_extensions import Self
@@ -97,9 +98,8 @@ class Catalog:
                     lst.append(v_info)
         cls.__catalog_validators__ = validator_map
 
-        # Replace each sentinel with an instrumented _LazyDescriptor; collecting format params.
+        # Store each declaration's context requirements on its resolved descriptor.
         new_names: list[str] = []
-        own_params: set[str] = set()
         for attr_name, attr_val in list(vars(cls).items()):
             if not isinstance(attr_val, BaseFieldSentinel):
                 continue
@@ -108,10 +108,10 @@ class Catalog:
                 name = f"{cls.__qualname__}.{attr_name}"
                 raise TypeError(f"{name}: catalog fields must have a type annotation.")
 
-            own_params.update(attr_val.get_format_params(annotation))
+            params = attr_val.get_format_params(annotation)
             info = attr_val.resolve(attr_name, annotation)
             adapter = make_type_adapter(annotation)
-            setattr(cls, attr_name, _LazyDescriptor(attr_name, info, adapter))
+            setattr(cls, attr_name, _LazyDescriptor(attr_name, info, adapter, params))
             new_names.append(attr_name)
 
         # Accumulate catalog field names across the MRO (inherited first, then own).
@@ -122,13 +122,15 @@ class Catalog:
             for fname in getattr(base, "__catalog_fields__", ()):
                 if fname not in inherited and fname not in new_names:
                     inherited.append(fname)
-        cls.__catalog_fields__ = tuple(inherited) + tuple(new_names)
-
-        # Accumulate format params across the MRO.
-        inherited_params: set[str] = set()
-        for base in cls.__mro__[1:]:
-            inherited_params.update(getattr(base, "__catalog_params__", frozenset()))
-        cls.__catalog_params__ = frozenset(inherited_params | own_params)
+        effective = {
+            name: descriptor
+            for name in (*inherited, *new_names)
+            if isinstance(descriptor := getattr_static(cls, name), _LazyDescriptor)
+        }
+        cls.__catalog_fields__ = tuple(effective)
+        cls.__catalog_params__ = frozenset(
+            param for descriptor in effective.values() for param in descriptor.params
+        )
 
         # Validate that all validator field references name real catalog fields.
         all_fields = set(cls.__catalog_fields__)
@@ -561,10 +563,13 @@ class _LazyDescriptor:
     and caches, bypassing the reader.
     """
 
-    def __init__(self, name: str, info: CatalogFieldInfo, adapter: TypeAdapter[Any]) -> None:
+    def __init__(
+        self, name: str, info: CatalogFieldInfo, adapter: TypeAdapter[Any], params: frozenset[str]
+    ) -> None:
         self.name = name
         self.info = info
         self.adapter = adapter
+        self.params = params
 
     def __set_name__(self, owner: type, name: str) -> None:  # pragma: no cover
         self.name = name
@@ -611,8 +616,7 @@ class _LazyDescriptor:
         finally:
             loading.discard(self.name)
 
-        if isinstance(validated, Catalog) and not obj.__catalog_allow_save__:
-            validated._disable_save()
+        self._apply_save_policy(obj, validated)
         cache[self.name] = validated
         if mark_accessed:
             obj.__catalog_accessed__.add(self.name)
@@ -648,8 +652,12 @@ class _LazyDescriptor:
                 cache.pop(self.name, None)
             raise
 
-        if isinstance(validated, Catalog) and not obj.__catalog_allow_save__:
-            validated._disable_save()
+        self._apply_save_policy(obj, validated)
+
+    def _apply_save_policy(self, obj: Catalog, value: Any) -> None:
+        """Apply inherited and field-level restrictions to loaded or assigned children."""
+        if isinstance(value, Catalog) and not (obj.__catalog_allow_save__ and self.info.allow_save):
+            value._disable_save()
 
     def _run_field_validators(self, obj: Catalog, value: Any) -> None:
         """Runs all registered validators that depend on this field."""

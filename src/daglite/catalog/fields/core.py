@@ -159,4 +159,4 @@ class _SubcatalogField(BaseFieldSentinel):
             # Pass both parameters and folder state explicitly when loading a child.
             return catalog_cls._load(context, allow_save=allow_save)
 
-        return CatalogFieldInfo(reader=reader)
+        return CatalogFieldInfo(reader=reader, allow_save=allow_save)

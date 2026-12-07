@@ -46,7 +46,7 @@ test = [
     "pytest-mock",
     "pyrefly",
     "pyright>=1.1.407",
-    "ty",
+    "ty>=0.0.107",
 ]
 docs = [
     "mkdocstrings[python]>=0.29",
