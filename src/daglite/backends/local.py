@@ -127,23 +127,15 @@ class ProcessBackend(Backend):
         with ExitStack() as cleanup:
             event_queue = self._mp_context.Queue()
             cleanup.callback(event_queue.close)
-            dataset_queue = self._mp_context.Queue()
-            cleanup.callback(dataset_queue.close)
 
             event_processor = self._session.event_processor
             if event_processor is not None:  # pragma: no branch
                 source_id = event_processor.add_source(event_queue)
                 cleanup.callback(event_processor.remove_source, source_id)
 
-            dataset_processor = self._session.dataset_processor
-            if dataset_processor is not None:  # pragma: no branch
-                source_id = dataset_processor.add_source(dataset_queue)
-                cleanup.callback(dataset_processor.remove_source, source_id)
-
             payload = _ProcessPayload(
                 context_data=context.to_dict(),
                 event_queue=event_queue,
-                dataset_queue=dataset_queue,
             )
 
             self._executor = ProcessPoolExecutor(
@@ -165,8 +157,6 @@ class ProcessBackend(Backend):
     def _stop(self) -> None:
         with self._queue_cleanup, ExitStack() as drain:
             if self._session is not None:  # pragma: no branch
-                if self._session.dataset_processor is not None:  # pragma: no branch
-                    drain.callback(self._session.dataset_processor.flush)
                 if self._session.event_processor is not None:  # pragma: no branch
                     drain.callback(self._session.event_processor.flush)
             self._executor.shutdown(wait=True)
@@ -190,7 +180,6 @@ class _ProcessPayload:
 
     context_data: dict[str, Any]
     event_queue: Any
-    dataset_queue: Any
 
 
 @dataclass(frozen=True)
@@ -217,17 +206,14 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
 
     Rehydrates a ``BackendContext`` from the serialized dict and pushes it into the worker's
     context variable so that tasks have access to session infrastructure (events, plugins,
-    cache, datasets).
+    cache).
     """
-    from daglite.datasets.reporters import ProcessDatasetReporter
     from daglite.plugins.reporters import ProcessEventReporter
 
     event_reporter = ProcessEventReporter(payload.event_queue)
-    dataset_reporter = ProcessDatasetReporter(payload.dataset_queue)
 
     ctx = BackendContext.from_dict(
         payload.context_data,
         event_reporter=event_reporter,
-        dataset_reporter=dataset_reporter,
     )
     ctx.__enter__()

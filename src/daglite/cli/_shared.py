@@ -88,7 +88,7 @@ def parse_settings_overrides(settings: tuple[str, ...]) -> dict[str, Any]:
         type_hints = typing.get_type_hints(DagliteSettings)
         field_type = type_hints[setting_name]
 
-        # For Union types (e.g. str | DatasetStore), use the first concrete type
+        # For union types such as CacheStore | str | None, use the first concrete type.
         if get_origin(field_type) is Union or isinstance(field_type, types.UnionType):
             field_type = get_args(field_type)[0]
         try:

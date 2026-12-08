@@ -19,7 +19,3 @@ class ParameterError(TaskError):
 
 class BackendError(DagliteError):
     """Raised when there's an error with backend configuration or execution."""
-
-
-class DatasetError(DagliteError):
-    """Raised when there's an error with dataset serialization or deserialization."""

@@ -42,7 +42,6 @@ from pluggy import PluginManager
 
 from daglite._context import SessionContext
 from daglite.cache.store import CacheStore
-from daglite.datasets.store import DatasetStore
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.events import EventProcessor
 from daglite.settings import DagliteSettings
@@ -58,7 +57,6 @@ def session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    dataset_store: str | DatasetStore | None = None,
     plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
     settings: DagliteSettings | None = None,
 ) -> Iterator[SessionContext]:
@@ -68,7 +66,6 @@ def session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        dataset_store: Dataset store configuration. Can be a `DatasetStore` or a string path.
         plugins: Extra plugin instances for this session only.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
@@ -79,7 +76,6 @@ def session(
     ctx = _build_context(
         backend=backend,
         cache_store=cache_store,
-        dataset_store=dataset_store,
         plugins=plugins,
         settings=settings,
     )
@@ -93,7 +89,6 @@ async def async_session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    dataset_store: str | DatasetStore | None = None,
     plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
     settings: DagliteSettings | None = None,
 ) -> AsyncIterator[SessionContext]:
@@ -103,7 +98,6 @@ async def async_session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        dataset_store: Dataset store configuration. Can be a `DatasetStore` or a string path.
         plugins: Extra plugin instances for this session only.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
@@ -114,7 +108,6 @@ async def async_session(
     ctx = _build_context(
         backend=backend,
         cache_store=cache_store,
-        dataset_store=dataset_store,
         plugins=plugins,
         settings=settings,
     )
@@ -130,18 +123,10 @@ def _build_context(
     *,
     backend: str | None,
     cache_store: str | CacheStore | None,
-    dataset_store: str | DatasetStore | None,
     plugins: list[SerializablePlugin] | None,
     settings: DagliteSettings | None,
 ) -> SessionContext:
-    """
-    Assembles a `SessionContext` from the provided arguments and global defaults.
-
-    Mirrors the setup sequence in the existing engine but without the graph
-    and dataset machinery.
-    """
-    from daglite.datasets.processor import DatasetProcessor
-    from daglite.datasets.reporters import DirectDatasetReporter
+    """Assemble a session context from the provided arguments and global defaults."""
     from daglite.plugins.reporters import DirectEventReporter
     from daglite.settings import get_global_settings
 
@@ -151,25 +136,17 @@ def _build_context(
     backend = backend if backend is not None else settings.backend
 
     plugin_manager, event_processor = _setup_plugins(plugins or [])
-    hook = plugin_manager.hook
     event_reporter = DirectEventReporter(callback=event_processor.dispatch)
 
     cache_store = _resolve_cache_store(cache_store, settings)
-
-    dataset_store = _resolve_dataset_store(dataset_store, settings)
-    dataset_reporter = DirectDatasetReporter() if dataset_store is not None else None
-    dataset_processor = DatasetProcessor(hook=hook) if dataset_store is not None else None
 
     context = SessionContext(
         plugin_manager=plugin_manager,
         event_reporter=event_reporter,
         backend=backend,
         cache_store=cache_store,
-        dataset_store=dataset_store,
-        dataset_reporter=dataset_reporter,
         settings=settings,
         event_processor=event_processor,
-        dataset_processor=dataset_processor,
         timestamp=timestamp,
     )
 
@@ -208,23 +185,6 @@ def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> Cache
         return CacheStore(cache)
 
 
-def _resolve_dataset_store(
-    dataset_store: str | DatasetStore | None, settings: Any
-) -> DatasetStore | None:
-    """Resolves the dataset_store argument into a `DatasetStore` or `None`."""
-    if dataset_store is None:
-        ds_path = getattr(settings, "dataset_store", None)
-        if ds_path is None:
-            return None
-        return DatasetStore(ds_path) if isinstance(ds_path, str) else ds_path
-
-    if isinstance(dataset_store, DatasetStore):
-        return dataset_store
-
-    if isinstance(dataset_store, str):  # pragma: no branch
-        return DatasetStore(dataset_store)
-
-
 @contextmanager
 def _processors_context(ctx: SessionContext) -> Iterator[None]:
     """Context manager that starts and stops the event processor and backend manager."""
@@ -233,7 +193,8 @@ def _processors_context(ctx: SessionContext) -> Iterator[None]:
     mgr = BackendManager(session=ctx, settings=ctx.settings)
     token = mgr.activate()
     try:
-        _start_processors(ctx)
+        if ctx.event_processor is not None:  # pragma: no branch
+            ctx.event_processor.start()
         t0 = time.perf_counter()
         ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
         body_failed = False
@@ -256,22 +217,11 @@ def _processors_context(ctx: SessionContext) -> Iterator[None]:
         _stop_processors(ctx, mgr, token)
 
 
-def _start_processors(ctx: SessionContext) -> None:
-    """Starts background processors attached to the context."""
-    if ctx.event_processor is not None:  # pragma: no branch
-        ctx.event_processor.start()
-    if ctx.dataset_processor is not None:  # pragma: no branch
-        ctx.dataset_processor.start()
-
-
 def _stop_processors(ctx: SessionContext, mgr: Any, token: Any) -> None:
-    """Stops background processors and backends, flushing pending work."""
+    """Stop backends before the event processor that receives their events."""
     with ExitStack() as cleanup:
         if ctx.event_processor is not None:  # pragma: no branch
             cleanup.callback(_stop_resource, "event processor", ctx.event_processor.stop)
-        if ctx.dataset_processor is not None:  # pragma: no branch
-            cleanup.callback(_stop_resource, "dataset processor", ctx.dataset_processor.stop)
-        # Backends may have queues feeding the processors, so stop them first.
         cleanup.callback(_stop_resource, "backend manager", partial(mgr.deactivate, token))
 
 

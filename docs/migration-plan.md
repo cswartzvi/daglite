@@ -28,7 +28,7 @@ Depends on the catalog acceptance checks in PR 2.
 
 - [ ] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`.
 - [ ] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic.
-- [ ] Document direct replacements and the behavior change in the migration guide. Remove the unsupported remote dataset reporter with the rest of this path.
+- [ ] Document direct replacements and the behavior change in the [migration guide](user-guide/migrating-datasets.md). Remove the unsupported remote dataset reporter with the rest of this path.
 
 Acceptance: an end-to-end workflow saves explicitly after both a computation and a cache hit. A failed catalog write reaches the caller. Runs using only tasks and backends have no hidden persistence or dataset queue. Existing output files are left in place.
 

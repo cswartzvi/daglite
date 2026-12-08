@@ -33,8 +33,6 @@ from typing_extensions import override
 from daglite._context import TaskContext
 from daglite._resolvers import resolve_backend
 from daglite._resolvers import resolve_cache_store
-from daglite._resolvers import resolve_dataset_reporter
-from daglite._resolvers import resolve_dataset_store
 from daglite._resolvers import resolve_event_reporter
 from daglite._resolvers import resolve_hook
 from daglite._resolvers import resolve_map_index
@@ -45,7 +43,6 @@ from daglite.cache.core import CACHE_MISS
 from daglite.cache.core import CacheHashFn
 from daglite.cache.core import default_cache_hash
 from daglite.cache.store import CacheStore
-from daglite.datasets.store import DatasetStore
 from daglite.exceptions import TaskError
 from daglite.plugins.reporters import EventReporter
 
@@ -54,7 +51,7 @@ logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 R = TypeVar("R")
 
-# Built-in template variables available in name and dataset key templates.
+# Built-in template variables available in name templates.
 _TEMPLATE_VAR_MAP_INDEX = "map_index"
 _TEMPLATE_VAR_ITER_INDEX = "iter_index"
 _BUILTIN_TEMPLATE_VARS = {_TEMPLATE_VAR_MAP_INDEX, _TEMPLATE_VAR_ITER_INDEX}
@@ -119,9 +116,6 @@ def task(
     cache_store: CacheStore | str | None = None,
     cache_ttl: int | None = None,
     cache_hash: CacheHashFn | None = None,
-    dataset: str | None = None,
-    dataset_store: DatasetStore | str | None = None,
-    dataset_format: str | None = None,
 ) -> _TaskDecorator: ...
 
 
@@ -137,9 +131,6 @@ def task(  # noqa: D417
     cache_store: CacheStore | str | None = None,
     cache_ttl: int | None = None,
     cache_hash: CacheHashFn | None = None,
-    dataset: str | None = None,
-    dataset_store: DatasetStore | str | None = None,
-    dataset_format: str | None = None,
 ) -> Any:
     """
     Creates a daglite task from a sync or async function.
@@ -147,7 +138,7 @@ def task(  # noqa: D417
     The decorated function executes immediately on call (no futures, no graph).
 
     When called inside an active session or workflow it emits events, fires hooks, participates
-    in caching, and can interact with dataset stores.
+    in caching.
 
     Args:
         name: Custom name of the task. Can include `{param}` placeholders for argument values and
@@ -160,7 +151,7 @@ def task(  # noqa: D417
             session or the default settings backend.
 
         retries: Number of automatic retries if the wrapped function raises. Errors in
-            cache writes, dataset writes, or completion hooks do not retry the function.
+            cache writes or completion hooks do not retry the function.
 
         timeout: Max execution time in seconds.
 
@@ -208,18 +199,6 @@ def task(  # noqa: D417
                     f"at runtime. Available placeholders: {sorted(param_names)}."
                 )
 
-        # Validate dataset key template at decoration time.
-        if dataset:
-            ds_placeholders = parse_template(dataset)
-            if ds_placeholders:
-                param_names = set(inspect.signature(fn).parameters) | _BUILTIN_TEMPLATE_VARS
-                unknown = ds_placeholders - param_names
-                if unknown:
-                    raise ValueError(
-                        f"Dataset template '{dataset}' references {unknown} which won't be "
-                        f"available at runtime. Available placeholders: {sorted(param_names)}."
-                    )
-
         # Store original function in module namespace for pickling (process backend)
         if hasattr(fn, "__module__") and hasattr(fn, "__name__"):  # pragma: no branch
             module = sys.modules.get(fn.__module__)
@@ -258,9 +237,6 @@ def task(  # noqa: D417
             cache_store=cache_store,
             cache_ttl=cache_ttl,
             cache_hash_fn=cache_hash,
-            dataset=dataset,
-            dataset_store=dataset_store,
-            dataset_format=dataset_format,
         )
 
     if func is not None:
@@ -311,7 +287,6 @@ class _TaskExecutionData:
     hook: HookRelay
     event_reporter: EventReporter | None  # Needed for hook calls
     cache_store: CacheStore | None
-    dataset_store: DatasetStore | None
 
 
 @dataclass(frozen=True)
@@ -347,15 +322,6 @@ class _BaseTask(abc.ABC, Generic[P, R]):
 
     cache_hash_fn: CacheHashFn | None = field(default=None, kw_only=True)
     """Custom `(func, bound_args) -> str` hash function`."""
-
-    dataset: str | None = field(default=None, kw_only=True)
-    """Output dataset key. Supports `{param}` and `{map_index}` template placeholders."""
-
-    dataset_store: DatasetStore | str | None = field(default=None, kw_only=True)
-    """Per-task dataset store override. String paths create a file-based store."""
-
-    dataset_format: str | None = field(default=None, kw_only=True)
-    """Serialization format hint for dataset output (e.g. `"pickle"`, `"pandas/csv"`)."""
 
     @property
     @abc.abstractmethod
@@ -411,19 +377,6 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             return f"{self.name}[{map_index}]"
         return self.name
 
-    def _resolve_dataset_key(
-        self,
-        bound: dict[str, Any],
-        *,
-        map_index: int | None = None,
-        iter_index: int | None = None,
-    ) -> str | None:
-        """Resolve the dataset output key with template placeholders, or `None` if unset."""
-        if self.dataset is None:
-            return None
-        template_vars = self._build_template_vars(bound, map_index=map_index, iter_index=iter_index)
-        return resolve_template(self.dataset, template_vars)
-
     def _build_template_vars(
         self, bound: dict[str, Any], *, map_index: int | None = None, iter_index: int | None = None
     ) -> dict[str, Any]:
@@ -435,40 +388,6 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             template_vars[_TEMPLATE_VAR_ITER_INDEX] = iter_index
         return template_vars
 
-    def _try_save_dataset(
-        self,
-        metadata: TaskMetadata,
-        result: Any,
-        store: DatasetStore | None,
-        hook: HookRelay,
-    ) -> None:
-        """
-        Save the task result to the dataset store if a dataset key is configured.
-
-        When a `DatasetReporter` is available (i.e. inside a session), the save is routed through
-        the reporter so that process/remote backends push the write back to the coordinator.
-        Otherwise falls back to a direct store write with hook dispatch.
-        """
-        if self.dataset is None or store is None:
-            return
-
-        key = self._resolve_dataset_key(metadata.inputs, map_index=metadata.map_index)
-        if key is None:  # pragma: no cover - defensive; dataset is set but key resolves to None
-            return
-
-        fmt = self.dataset_format
-
-        # Prefer the reporter (handles coordinator routing + hooks internally).
-        reporter = resolve_dataset_reporter()
-        if reporter is not None:
-            reporter.save(key, result, store, format=fmt, metadata=metadata)
-        else:
-            # Bare call outside a session — save directly with hook dispatch.
-            hook_kw = dict(key=key, value=result, format=fmt, options=None, metadata=metadata)
-            hook.before_dataset_save(**hook_kw)
-            store.save(key, result, format=fmt)
-            hook.after_dataset_save(**hook_kw)
-
     def _prepare_execution_data(self, *args, **kwargs) -> _TaskExecutionData:
         """
         Prepare the task call by resolving metadata, hooks, and stores.
@@ -478,8 +397,7 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             **kwargs: Keyword arguments passed to the task.
 
         Returns:
-            _CallData DTO containing resolved metadata, hook, event reporter, cache store, and
-            dataset store.
+            Execution data with metadata, the hook relay, event reporter, and cache store.
         """
         task_id = uuid4()
         parent_id = resolve_parent_id()
@@ -492,7 +410,6 @@ class _BaseTask(abc.ABC, Generic[P, R]):
         hook = resolve_hook()
         reporter = resolve_event_reporter()
         cache_store = resolve_cache_store(self.cache, self.cache_store)
-        ds_store = resolve_dataset_store(self.dataset_store) if self.dataset is not None else None
 
         metadata = TaskMetadata(
             id=task_id,
@@ -511,7 +428,6 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             hook=hook,
             event_reporter=reporter,
             cache_store=cache_store,
-            dataset_store=ds_store,
         )
 
 
@@ -544,7 +460,6 @@ class SyncTask(_BaseTask[P, R]):
             context = TaskContext(
                 metadata=metadata,
                 cache_store=data.cache_store,
-                dataset_store=data.dataset_store,
                 timestamp=t0,
             )
             stack.enter_context(context)
@@ -570,7 +485,6 @@ class SyncTask(_BaseTask[P, R]):
 
                 elapsed = time.perf_counter() - t0
                 self._try_write_cache(cache_key, result, data.cache_store)
-                self._try_save_dataset(metadata, result, data.dataset_store, hook)
                 hook.after_node_execute(**common, duration=elapsed, result=result)
                 if attempt > 0:
                     hook.after_node_retry(**common, attempt=attempt, succeeded=True)
@@ -631,7 +545,6 @@ class SyncTaskStream(_BaseTask[P, R]):
             context = TaskContext(
                 metadata=metadata,
                 cache_store=data.cache_store,
-                dataset_store=data.dataset_store,
                 timestamp=t0,
             )
             stack.enter_context(context)
@@ -684,7 +597,6 @@ class AsyncTask(_BaseTask[P, R]):
             context = TaskContext(
                 metadata=metadata,
                 cache_store=data.cache_store,
-                dataset_store=data.dataset_store,
                 timestamp=t0,
             )
             stack.enter_context(context)
@@ -710,7 +622,6 @@ class AsyncTask(_BaseTask[P, R]):
 
                 elapsed = time.perf_counter() - t0
                 await self._try_write_cache(cache_key, result, data.cache_store)
-                self._try_save_dataset(metadata, result, data.dataset_store, hook)
                 hook.after_node_execute(**common, duration=elapsed, result=result)
                 if attempt > 0:
                     hook.after_node_retry(**common, attempt=attempt, succeeded=True)
@@ -773,7 +684,6 @@ class AsyncTaskStream(_BaseTask[P, R]):
             context = TaskContext(
                 metadata=metadata,
                 cache_store=data.cache_store,
-                dataset_store=data.dataset_store,
                 timestamp=t0,
             )
             stack.enter_context(context)

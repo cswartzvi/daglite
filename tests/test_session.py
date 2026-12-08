@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 from pathlib import Path
 
@@ -11,8 +12,8 @@ import pytest
 from daglite._context import SessionContext
 from daglite.backends.manager import BackendManager
 from daglite.cache.store import CacheStore
-from daglite.datasets.processor import DatasetProcessor
 from daglite.exceptions import BackendError
+from daglite.plugins.events import EventProcessor
 from daglite.plugins.hooks.markers import hook_impl
 from daglite.session import _resolve_cache_store
 from daglite.session import async_session
@@ -78,12 +79,9 @@ class TestSessionLifecycle:
                     assert fail_at == "shutdown"
 
             event_processor = plugin.context.event_processor
-            dataset_processor = plugin.context.dataset_processor
             assert event_processor is not None
-            assert dataset_processor is not None
             try:
                 assert event_processor._thread is None
-                assert dataset_processor._thread is None
                 assert not plugin.backend._started
                 assert SessionContext._get() is outer
                 assert BackendManager.get_active() is outer_manager
@@ -91,7 +89,6 @@ class TestSessionLifecycle:
                     plugin.manager.get("thread")
             finally:
                 plugin.manager.stop()
-                dataset_processor.stop()
                 event_processor.stop()
 
     def test_partial_processor_startup_releases_resources(
@@ -99,16 +96,19 @@ class TestSessionLifecycle:
     ) -> None:
         contexts: list[SessionContext] = []
 
-        def fail_start(_processor: DatasetProcessor) -> None:
+        start = EventProcessor.start
+
+        def fail_start(processor: EventProcessor) -> None:
             ctx = SessionContext._get()
             assert ctx is not None
             contexts.append(ctx)
-            raise RuntimeError("cannot start dataset processor")
+            start(processor)
+            raise RuntimeError("event processor startup failed")
 
         with session() as outer:
             outer_manager = BackendManager.get_active()
-            monkeypatch.setattr(DatasetProcessor, "start", fail_start)
-            with pytest.raises(RuntimeError, match="cannot start dataset processor"):
+            monkeypatch.setattr(EventProcessor, "start", fail_start)
+            with pytest.raises(RuntimeError, match="event processor startup failed"):
                 with session():
                     pytest.fail("Session entered after failed startup")
 
@@ -133,12 +133,17 @@ class TestSessionLifecycle:
                     raise ValueError("workflow failed")
             finally:
                 plugin.manager.stop()
-                for proc in (plugin.context.dataset_processor, plugin.context.event_processor):
-                    if proc is not None:
-                        proc.stop()
+                processor = plugin.context.event_processor
+                if processor is not None:
+                    processor.stop()
 
-        with pytest.raises(ValueError, match="workflow failed"):
-            asyncio.run(run())
+        logger = logging.getLogger("daglite.session")
+        logger.addHandler(caplog.handler)
+        try:
+            with pytest.raises(ValueError, match="workflow failed"):
+                asyncio.run(run())
+        finally:
+            logger.removeHandler(caplog.handler)
         assert "shutdown hook failed" in caplog.text
 
 
@@ -270,17 +275,6 @@ class TestNestedSessions:
 
             assert SessionContext._get() is outer
             assert outer.backend == "inline"
-
-
-class TestResolveDatasetStore:
-    """Tests for the ``_resolve_dataset_store`` helper."""
-
-    def test_none_without_settings_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from daglite.session import _resolve_dataset_store
-
-        monkeypatch.delenv("DAGLITE_DATASET_STORE", raising=False)
-        settings = DagliteSettings(dataset_store=None)  # type: ignore[call-arg]
-        assert _resolve_dataset_store(None, settings) is None
 
 
 class TestStopProcessorsErrorHandling:

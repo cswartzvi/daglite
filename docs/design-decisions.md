@@ -12,7 +12,7 @@ Share a bounded scheduler across the sync parallel APIs. Keep event-loop concurr
 
 Start with typed catalogs that can read and write through ordinary paths and custom handlers. Define save and export behavior, including how errors report partial success. Targeted persistence and eviction can then build on a tested contract.
 
-Today's worker dataset queue can acknowledge a request before the writer fails. Task-associated saving also skips the write when the task returns from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.
+The eager beta's worker dataset queue could acknowledge a request before the writer failed. Task-associated saving also skipped the write when a task returned from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.
 
 ## Require Pydantic for users of the catalog
 

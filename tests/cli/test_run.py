@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from daglite.cache.store import CacheStore
 from daglite.cli._shared import _parse_param_value
 from daglite.cli._shared import normalize_tokens
 from daglite.cli._shared import parse_settings_overrides
@@ -379,9 +380,10 @@ class TestParseSettingsOverrides:
         with pytest.raises(ValueError, match="Invalid value"):
             parse_settings_overrides(("max_backend_threads=notanumber",))
 
-    def test_union_type_setting(self):
-        result = parse_settings_overrides(("dataset_store=/tmp/ds",))
-        assert result["dataset_store"] == "/tmp/ds"
+    def test_union_type_setting(self, tmp_path: Path) -> None:
+        result = parse_settings_overrides((f"cache_store={tmp_path}",))
+        assert isinstance(result["cache_store"], CacheStore)
+        assert result["cache_store"].base_path == str(tmp_path)
 
     def test_empty_tuple(self):
         assert parse_settings_overrides(()) == {}

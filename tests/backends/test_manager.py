@@ -185,7 +185,6 @@ class TestBackendManager:
             try:
                 mgr, ctx = ready.result(timeout=5)
                 assert ctx.event_processor is not None
-                assert ctx.dataset_processor is not None
                 stopping = pool.submit(mgr.stop)
                 assert stopping_backend.wait(timeout=5)
                 exit_session.set()
@@ -193,14 +192,12 @@ class TestBackendManager:
                 with pytest.raises(FutureTimeout):
                     running.result(timeout=0.25)
                 assert ctx.event_processor._running
-                assert ctx.dataset_processor._running
             finally:
                 exit_session.set()
                 finish_shutdown.set()
             stopping.result(timeout=5)
             running.result(timeout=5)
             assert not ctx.event_processor._running
-            assert not ctx.dataset_processor._running
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from pathlib import Path
+from typing import Any, Hashable
 
 import pytest
 
@@ -14,7 +15,12 @@ from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite import workflow
+from daglite._resolvers import resolve_event_reporter
+from daglite._resolvers import resolve_map_index
 from daglite.cache.store import CacheStore
+from daglite.catalog import Catalog
+from daglite.catalog import CatalogSaveError
+from daglite.catalog import file_field
 from daglite.exceptions import TaskError
 
 from .examples.tasks import add
@@ -23,9 +29,12 @@ from .examples.tasks import async_double
 from .examples.tasks import double
 
 
-@task(dataset="mapped_{map_index}.pkl")
-def emit_with_mapped_dataset_name(x: int) -> int:
-    """Pickle-safe module-level task used by process backend map-index integration tests."""
+@task
+def report_mapped_value(x: int) -> int:
+    """Report the map index from inside a process worker."""
+    reporter = resolve_event_reporter()
+    assert reporter is not None
+    reporter.report("mapped_value", {"map_index": resolve_map_index(), "value": x})
     return x
 
 
@@ -416,24 +425,19 @@ class TestMapInSession:
 
         assert asyncio.run(_run()) == [2, 4, 6]
 
-    def test_process_backend_preserves_map_index(self) -> None:
-        """Process-backed mapped calls preserve per-item ``map_index`` context."""
+    def test_process_backend_reports_map_indices(self) -> None:
+        """The process backend forwards events with each call's map index."""
+        received: list[tuple[int, int]] = []
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with session(backend="process", dataset_store=tmpdir):
-                results = map_tasks(
-                    emit_with_mapped_dataset_name,
-                    [1, 2, 3],
-                    backend="process",
-                )
+        def collect(_event_type: Hashable, event: dict[str, Any]) -> None:
+            received.append((event["map_index"], event["value"]))
 
-            files = sorted(Path(tmpdir).glob("mapped_*.pkl"))
-            assert [path.name for path in files] == [
-                "mapped_0.pkl",
-                "mapped_1.pkl",
-                "mapped_2.pkl",
-            ]
-            assert results == [1, 2, 3]
+        with session(backend="process") as ctx:
+            assert ctx.event_processor is not None
+            ctx.event_processor._registry.register("mapped_value", collect)
+            assert map_tasks(report_mapped_value, [1, 2, 3]) == [1, 2, 3]
+
+        assert sorted(received) == [(0, 1), (1, 2), (2, 3)]
 
 
 # region Error propagation
@@ -556,6 +560,41 @@ class TestMixedComposition:
         assert r3 == 3
 
 
+def test_workflow_saves_catalog_results_after_computation_and_cache_hit(tmp_path: Path) -> None:
+    def write_result(result: int, path: str) -> None:
+        Path(path).write_text(str(result), encoding="utf-8")
+
+    class Output(Catalog):
+        result: int = file_field("{target}", writer=write_result, mode="write")
+
+    computed: list[int] = []
+
+    @task(cache=True, cache_store=str(tmp_path / "cache"))
+    def square(value: int) -> int:
+        computed.append(value)
+        return value * value
+
+    @workflow
+    def save_result(value: int, target: str) -> int:
+        output = Output.load({"target": target})
+        result = square(value)
+        output.result = result
+        output.save()
+        return result
+
+    for name in ("first.txt", "cached.txt"):
+        target = tmp_path / name
+        assert save_result(value=3, target=str(target)) == 9
+        assert target.read_text(encoding="utf-8") == "9"
+    assert computed == [3]
+
+    with pytest.raises(CatalogSaveError) as exc:
+        save_result(value=3, target=str(tmp_path / "missing" / "result.txt"))
+    assert exc.value.failed_field == "result"
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
+    assert computed == [3]
+
+
 # region Logging plugin
 
 
@@ -605,33 +644,3 @@ class TestLoggingPlugin:
         with session(plugins=[plugin], cache_store=temp_cache_dir):
             square(x=3)
             square(x=3)
-
-    def test_dataset_save_with_logging_plugin(self, tmp_path) -> None:
-        """Dataset save hooks fire when saving via a task."""
-        from daglite.datasets.store import DatasetStore
-        from daglite.logging.plugin import LifecycleLoggingPlugin
-
-        plugin = LifecycleLoggingPlugin()
-        store = DatasetStore(str(tmp_path))
-
-        @task(dataset="out.pkl", dataset_store=store)
-        def produce(x: int) -> int:
-            return x * 10
-
-        with session(plugins=[plugin], dataset_store=store):
-            assert produce(x=5) == 50
-
-    def test_dataset_load_with_logging_plugin(self, tmp_path) -> None:
-        """Dataset load hooks fire when loading via top-level API."""
-        from daglite import load_dataset
-        from daglite import save_dataset
-        from daglite.datasets.store import DatasetStore
-        from daglite.logging.plugin import LifecycleLoggingPlugin
-
-        plugin = LifecycleLoggingPlugin()
-        store = DatasetStore(str(tmp_path))
-        save_dataset("data.pkl", [1, 2, 3], store=store)
-
-        with session(plugins=[plugin], dataset_store=store):
-            result = load_dataset("data.pkl", list)
-        assert result == [1, 2, 3]

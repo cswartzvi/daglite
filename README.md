@@ -25,12 +25,27 @@ uv pip install daglite  # or pip install daglite
 
 ### A Simple Workflow
 
+Install `daglite[catalog]` for this example and put one integer per line in `numbers.txt`.
+
 ```python
-from daglite import task, workflow, save_dataset
+import json
+from pathlib import Path
+
+from daglite import task, workflow
+from daglite.catalog import Catalog, file_field
+
+
+def write_numbers(numbers: list[int], path: str) -> None:
+    Path(path).write_text(json.dumps(numbers), encoding="utf-8")
+
+
+class Output(Catalog):
+    squared: list[int] = file_field("{path}", writer=write_numbers, mode="write")
+
 
 @task
 def load_data(path: str) -> list[int]:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return [int(line) for line in f]
 
 @task(cache=True)
@@ -42,19 +57,21 @@ def total(numbers: list[int]) -> int:
     return sum(numbers)
 
 @workflow
-def sum_of_squares(path: str) -> int:
+def sum_of_squares(path: str, output_path: str) -> int:
     data = load_data(path=path)
     squared = square_all(numbers=data)
-    save_dataset("squared_values", squared)
+    output = Output.load({"path": output_path})
+    output.squared = squared
+    output.save()
     return total(numbers=squared)
 
-result = sum_of_squares(path="numbers.txt")
+result = sum_of_squares(path="numbers.txt", output_path="squared_values.json")
 ```
 
 Tasks execute eagerly — they return real values, not futures. The `@workflow` decorator
-manages the execution context automatically. `cache=True` skips recomputation when
-inputs haven't changed, and `save_dataset` persists intermediate results for later
-inspection or downstream use.
+manages the execution context automatically. `cache=True` skips recomputation when a
+cache store is configured and the inputs match. The workflow saves the squared values
+on every run, including when the task returns them from cache.
 
 ---
 
@@ -102,7 +119,7 @@ consider purpose-built tools like [Airflow](https://airflow.apache.org/),
 - **Concurrent Execution:** Built-in threading and multiprocessing backends. Run tasks in parallel without changing code structure.
 - **Fan-Out with `map_tasks`:** Distribute work across items with `map_tasks` and `gather_tasks` for sync and async fan-out patterns.
 - **Caching:** Skip recomputation when inputs haven't changed. Configure per-task with TTL and custom hash functions.
-- **Dataset Storage:** Save and load intermediate results with pluggable serialization formats.
+- **Catalogs:** Load, validate, and explicitly save data using typed fields and custom file formats.
 - **Plugin System:** Lifecycle hooks are available for task execution. Backend workers can pass events to the coordinator process.
 - **Testable:** Tasks are plain functions. Test them directly without mocking infrastructure.
 - **CLI Integration:** Discover and run workflows from the command line.
@@ -129,7 +146,7 @@ result = process_data(input="hello", param=5)
 ### Sessions
 
 A `session` provides a managed execution context with backend selection, caching,
-dataset storage, and plugin support:
+and plugin support:
 
 ```python
 from daglite import task, session, map_tasks

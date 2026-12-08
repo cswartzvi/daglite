@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from dataclasses import field
 
 from daglite.cache.store import CacheStore
-from daglite.datasets.store import DatasetStore
 
 _GLOBAL_DAGLITE_SETTINGS: DagliteSettings | None = None
 _SETTINGS_LOCK = threading.RLock()
@@ -52,16 +51,6 @@ class DagliteSettings:
     arguments, and return values. Useful for debugging plugin behavior but can be verbose.
 
     Can be set via DAGLITE_TRACE_HOOKS environment variable (1/true/yes to enable).
-    """
-
-    dataset_store: str | DatasetStore = field(
-        default_factory=lambda: os.getenv("DAGLITE_DATASET_STORE") or "."
-    )
-    """
-    Default dataset store for saving and loading datasets (defaults to current directory).
-
-    Can be `DatasetStore` instance or a string path (which will be used to create a `DatasetStore`
-    with a `FileDriver`). Can also be set via `DAGLITE_DATASET_STORE` environment variable.
     """
 
     cache_store: CacheStore | str | None = field(
