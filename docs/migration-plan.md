@@ -8,17 +8,17 @@ The Phase 0 baseline uses Daglite main at `002c01d`. On macOS arm64, Daglite had
 
 ### 1. Baseline and lifecycle fixes
 
-- [ ] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks.
-- [ ] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends.
-- [ ] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary.
+- [x] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks. [PR #95](https://github.com/cswartzvi/daglite/pull/95) · [PR #97](https://github.com/cswartzvi/daglite/pull/97)
+- [x] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
+- [x] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
 
 Acceptance: startup and shutdown exceptions leave no active manager or processor behind. Each backend starts once per manager and every acquired resource is offered cleanup. A successful computation runs once when an observer raises.
 
 ### 2. Add the catalog and validation
 
-- [ ] Confirm redistribution rights and attribution for source, tests, and examples before porting them.
-- [ ] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples.
-- [ ] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers.
+- [x] Confirm redistribution rights and attribution for source, tests, and examples before porting them.
+- [x] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
+- [x] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 
 Acceptance: catalog and validation tests pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean base wheel imports and runs without Pydantic. A missing or incompatible Pydantic produces the extra's installation error only when the catalog is imported. An installed compatible version enables catalog use.
 
@@ -26,22 +26,21 @@ Acceptance: catalog and validation tests pass without a session, including lazy 
 
 Depends on the catalog acceptance checks in PR 2.
 
-- [ ] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`.
-- [ ] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic.
-- [ ] Document direct replacements and the behavior change in the [migration guide](user-guide/migrating-datasets.md). Remove the unsupported remote dataset reporter with the rest of this path.
+- [x] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
+- [x] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
+- [x] Document direct replacements and the behavior change in the [migration guide](user-guide/migrating-datasets.md). Remove the unsupported remote dataset reporter with the rest of this path. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
 
 Acceptance: an end-to-end workflow saves explicitly after both a computation and a cache hit. A failed catalog write reaches the caller. Runs using only tasks and backends have no hidden persistence or dataset queue. Existing output files are left in place.
 
 ### 4. Events, plugin placement, and worker logging
 
-Land coordinator event dispatch and draining first. Plugin placement, worker log forwarding, and catalog lifecycle callbacks can build on that dispatch contract in follow-up PRs.
-
-- [ ] Extract the event interface and replace the shared queue processor with a single coordinator dispatch path. Define typed envelopes, serialization, overflow handling, and graceful draining.
-- [ ] Define worker and coordinator plugin placement. Preserve registration identity when rebuilding a worker plugin.
+- [x] Dispatch inline, thread, and process events on one coordinator thread. Define the event envelope, serialization, overflow handling, and graceful draining, including async shutdown. [PR #99](https://github.com/cswartzvi/daglite/pull/99)
+- [x] Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
+- [x] Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
-- [ ] Move standard worker log forwarding into backend initialization. Port standalone logging configuration and instrumentation separately if that makes review easier.
+- [ ] Consolidate standalone logging configuration and instrumentation.
 
-Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
+Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
 
 ### 5. Backend contracts and process serialization
 

@@ -7,13 +7,12 @@ send log records from workers back to the coordinator/main process.
 """
 
 import logging
-import logging.config
 import threading
 from collections.abc import MutableMapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from daglite._resolvers import resolve_event_reporter
 from daglite._resolvers import resolve_task_metadata
 from daglite.plugins.reporters import _TRANSPORT_DIAGNOSTIC
 from daglite.plugins.reporters import EventReporter
@@ -28,10 +27,6 @@ TASK_EXTRA_NAME = "daglite_task_name"  # LogRecord extra field for task name
 TASK_EXTRA_KEY = "daglite_task_key"  # LogRecord extra field for task key (name + map index)
 
 
-# Lock to prevent race conditions when adding handlers (critical for free-threaded Python)
-_logger_lock = threading.Lock()
-
-
 def get_logger(name: str | None = None) -> logging.LoggerAdapter:
     """
     Get a logger instance that works across process/thread/machine boundaries.
@@ -40,9 +35,7 @@ def get_logger(name: str | None = None) -> logging.LoggerAdapter:
     Python `logging.LoggerAdapter` that automatically:
     - Injects task context (`daglite_task_name`, `daglite_task_id`, and `daglite_task_key`) into
       all log records
-    - Uses the reporter system when available for centralized logging (requires
-      CentralizedLoggingPlugin on coordinator side)
-    - Works with standard Python logging when no reporter is available (Inline execution)
+    - Uses the same standard logging configuration as other loggers.
 
     Args:
         name: Logger name for code organization. If None, uses "daglite.tasks". Typically use
@@ -51,8 +44,7 @@ def get_logger(name: str | None = None) -> logging.LoggerAdapter:
             regardless of logger name and can be used in formatters.
 
     Returns:
-        LoggerAdapter instance configured with current execution context and
-        automatic task context injection
+        A LoggerAdapter that adds the current task context.
 
     Examples:
         >>> from daglite import task
@@ -84,53 +76,68 @@ def get_logger(name: str | None = None) -> logging.LoggerAdapter:
     if name is None:
         name = DEFAULT_LOGGER_NAME_COORD
 
-    base_logger = logging.getLogger(name)
+    return _TaskLoggerAdapter(logging.getLogger(name), {})
 
-    # Add ReporterHandler only for all non-direct reporters to route logs to coordinator.
-    reporter = resolve_event_reporter()
-    if reporter and not reporter.is_direct:
-        with _logger_lock:
-            if not any(isinstance(hlr, _ReporterHandler) for hlr in base_logger.handlers):
-                # In worker processes, remove all existing handlers and only use ReporterHandler
-                # The coordinator will receive logs via the reporter and re-emit them through
-                # its own handlers (console, file, etc.)
-                base_logger.handlers.clear()
 
-                handler = _ReporterHandler(reporter)
-                base_logger.addHandler(handler)
+@dataclass(frozen=True)
+class _WorkerLogLevels:
+    root: int
+    named: dict[str, tuple[int, bool]]
+    disabled_through: int
+    minimum: int
 
-                # Set logger to DEBUG to prevent filtering before handler. Actual filtering happens
-                # on coordinator side via CentralizedLoggingPlugin level.
-                if base_logger.getEffectiveLevel() > logging.DEBUG:  # pragma: no branch
-                    base_logger.setLevel(logging.DEBUG)
 
-                # Disable propagation to prevent duplicate logging from inherited handlers.
-                # Worker processes send logs ONLY via ReporterHandler; coordinator re-emits.
-                base_logger.propagate = False
+def _snapshot_worker_log_levels(minimum: int) -> _WorkerLogLevels:
+    root = logging.getLogger()
+    return _WorkerLogLevels(
+        root=root.level,
+        named={
+            name: (logger.level, logger.disabled)
+            for name, logger in root.manager.loggerDict.copy().items()
+            if isinstance(logger, logging.Logger) and (logger.level or logger.disabled)
+        },
+        disabled_through=root.manager.disable,
+        minimum=minimum,
+    )
 
-    return _TaskLoggerAdapter(base_logger, {})
+
+def _install_worker_log_forwarding(reporter: EventReporter, levels: _WorkerLogLevels) -> None:
+    """Route process worker loggers to the coordinator from worker startup."""
+    root = logging.getLogger()
+    root.filters.clear()
+    logging.basicConfig(
+        level=levels.root, handlers=[_ReporterHandler(reporter, minimum=levels.minimum)], force=True
+    )
+    # A fork can inherit named file handlers and non-propagating loggers.
+    for logger in root.manager.loggerDict.copy().values():
+        if isinstance(logger, logging.Logger):
+            logger.handlers.clear()
+            logger.filters.clear()
+            logger.setLevel(logging.NOTSET)
+            logger.disabled = False
+            logger.propagate = True
+    for name, (level, disabled) in levels.named.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.disabled = disabled
+    logging.disable(levels.disabled_through)
 
 
 class _ReporterHandler(logging.Handler):
-    """
-    Logging handler that sends log records via EventReporter to the coordinator.
+    """Send process worker log records through the event reporter."""
 
-    This handler integrates with Python's standard logging system to transparently route log
-    records across process/thread boundaries using the reporter system.
-
-    Note: This handler is automatically added to loggers returned by `get_logger()` when a reporter
-    is available in the execution context.
-    """
-
-    def __init__(self, reporter: EventReporter):
+    def __init__(self, reporter: EventReporter, *, minimum: int = logging.NOTSET):
         """
         Initialize handler with event reporter.
 
         Args:
             reporter: PluginEvent reporter for sending logs to coordinator
+            minimum: Minimum severity accepted by the coordinator's log receiver.
         """
         super().__init__()
         self._reporter = reporter
+        self._minimum = minimum
+        self._emitting = threading.local()
 
     def emit(self, record: logging.LogRecord) -> None:
         """
@@ -154,42 +161,23 @@ class _ReporterHandler(logging.Handler):
                 fallback.handle(record)
             return
 
+        # IPC and record serialization can themselves produce log records.
+        if record.levelno < self._minimum or getattr(self._emitting, "active", False):
+            return
+
+        self._emitting.active = True
         try:
-            # Build log event payload
-            payload: dict[str, Any] = {
-                "name": record.name,
-                "level": record.levelname,
-                "message": record.getMessage(),
-            }
-
-            if record.exc_info:
-                import traceback
-
-                payload["exc_info"] = "".join(traceback.format_exception(*record.exc_info))
-
-            # Add all LogRecord attributes to payload (skip only internal fields)
-            # This allows users to use standard format strings like %(filename)s:%(lineno)d
-            extra = {}
-            for key, value in record.__dict__.items():
-                if key not in [
-                    "name",  # Sent separately
-                    "msg",  # Internal - we send formatted message
-                    "args",  # Internal - we send formatted message
-                    "levelname",  # Sent separately as 'level'
-                    "levelno",  # Internal int - levelname is the string version
-                    "message",  # Sent separately
-                    "exc_info",  # Handled separately
-                    "exc_text",  # Internal formatting cache
-                    "stack_info",  # Handled via exc_info
-                ]:
-                    extra[key] = value
-
-            if extra:  # pragma: no branch
-                payload["extra"] = extra
-
+            payload = {**_task_log_extra(), **vars(record)}
+            payload["msg"] = record.getMessage()
+            payload["args"] = ()
+            if record.exc_info and not record.exc_text:
+                payload["exc_text"] = logging.Formatter().formatException(record.exc_info)
+            payload["exc_info"] = None
             self._reporter.report(LOGGER_EVENT, payload)
         except Exception:  # pragma: no cover
             self.handleError(record)
+        finally:
+            self._emitting.active = False
 
 
 class _TaskLoggerAdapter(logging.LoggerAdapter):
@@ -217,23 +205,16 @@ class _TaskLoggerAdapter(logging.LoggerAdapter):
         Returns:
             Tuple of (message, modified kwargs with task context)
         """
-        extra = kwargs.get("extra", {})
-
-        meta = resolve_task_metadata()
-        if meta is not None:
-            key = meta.name
-            if meta.map_index is not None:
-                key = f"{meta.name}[{meta.map_index}]"
-            extra.setdefault(TASK_EXTRA_ID, str(meta.id))
-            extra.setdefault(TASK_EXTRA_NAME, meta.name)
-            extra.setdefault(TASK_EXTRA_KEY, key)
-        else:
-            extra.setdefault(TASK_EXTRA_ID, "")
-            extra.setdefault(TASK_EXTRA_NAME, "")
-            extra.setdefault(TASK_EXTRA_KEY, "")
-
-        kwargs["extra"] = extra
+        kwargs["extra"] = {**_task_log_extra(), **(kwargs.get("extra") or {})}
         return msg, dict(kwargs)
+
+
+def _task_log_extra() -> dict[str, str]:
+    meta = resolve_task_metadata()
+    if meta is None:
+        return {TASK_EXTRA_ID: "", TASK_EXTRA_NAME: "", TASK_EXTRA_KEY: ""}
+
+    return build_task_extra(meta.id, meta.name)
 
 
 def build_task_extra(task_id: UUID, task_name: str) -> dict[str, str]:
