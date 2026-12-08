@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from queue import Full
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -21,6 +22,7 @@ from daglite.logging.core import format_duration
 from daglite.logging.core import get_logger
 from daglite.logging.plugin import CentralizedLoggingPlugin
 from daglite.logging.plugin import LifecycleLoggingPlugin
+from daglite.plugins.reporters import ProcessEventReporter
 
 if TYPE_CHECKING:
     from daglite.tasks import TaskMetadata
@@ -132,6 +134,35 @@ class TestTaskLoggerAdapter:
 
 
 class TestReporterHandler:
+    @pytest.mark.parametrize(
+        ("failure", "message"),
+        [
+            (Full(), "Dropping event 'progress' because the worker queue is full"),
+            (OSError("queue closed"), "Error reporting event progress: queue closed"),
+        ],
+    )
+    def test_process_transport_diagnostics_stay_local(
+        self, monkeypatch: pytest.MonkeyPatch, failure: Exception, message: str
+    ) -> None:
+        queue = Mock()
+        queue.put_nowait.side_effect = [failure, None]
+        reporter = ProcessEventReporter(queue)
+        worker_logger = logging.getLogger("daglite")
+        monkeypatch.setattr(worker_logger, "handlers", [])
+        monkeypatch.setattr(worker_logger, "propagate", True)
+        monkeypatch.setattr(worker_logger, "level", logging.WARNING)
+        monkeypatch.setattr(worker_logger, "disabled", False)
+        fallback = Mock(spec=logging.Handler, level=logging.WARNING)
+        monkeypatch.setattr(logging, "lastResort", fallback)
+
+        with patch("daglite.logging.core.resolve_event_reporter", return_value=reporter):
+            get_logger("daglite")
+        reporter.report("progress", {})
+
+        queue.put_nowait.assert_called_once()
+        fallback.handle.assert_called_once()
+        assert fallback.handle.call_args.args[0].getMessage() == message
+
     def test_emit_basic_log(self) -> None:
         mock_reporter = Mock()
         handler = _ReporterHandler(mock_reporter)

@@ -15,6 +15,7 @@ from uuid import UUID
 
 from daglite._resolvers import resolve_event_reporter
 from daglite._resolvers import resolve_task_metadata
+from daglite.plugins.reporters import _TRANSPORT_DIAGNOSTIC
 from daglite.plugins.reporters import EventReporter
 
 LOGGER_EVENT = "daglite.logging"  # Event name for log records sent via reporter
@@ -140,6 +141,17 @@ class _ReporterHandler(logging.Handler):
         """
         # Skip records that were already forwarded (re-emitted by coordinator)
         if getattr(record, "_daglite_already_forwarded", False):
+            return
+
+        if getattr(record, _TRANSPORT_DIAGNOSTIC, False):
+            # Transport failures must escape the forwarding path that produced them.
+            fallback = logging.lastResort
+            if (
+                fallback is not None
+                and not isinstance(fallback, _ReporterHandler)
+                and record.levelno >= fallback.level
+            ):
+                fallback.handle(record)
             return
 
         try:

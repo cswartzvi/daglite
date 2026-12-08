@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pickle
 import threading
-from multiprocessing import Queue as MultiprocessingQueue
+from queue import Full
+from queue import Queue
 from unittest.mock import Mock
+from uuid import uuid4
 
 from daglite.plugins.reporters import DirectEventReporter
 from daglite.plugins.reporters import ProcessEventReporter
@@ -15,7 +18,8 @@ class TestDirectEventReporter:
 
     def test_report_and_is_direct(self) -> None:
         callback = Mock()
-        reporter = DirectEventReporter(callback)
+        session_id = uuid4()
+        reporter = DirectEventReporter(callback, session_id=session_id)
         assert reporter.is_direct is True
 
         reporter.report("test_event", {"key": "value"})
@@ -24,6 +28,9 @@ class TestDirectEventReporter:
         event = callback.call_args[0][0]
         assert event.type == "test_event"
         assert event.data["key"] == "value"
+        assert event.session_id == session_id
+        assert event.timestamp > 0
+        assert event.thread_id == threading.get_ident()
 
     def test_thread_safety(self) -> None:
         callback = Mock()
@@ -54,20 +61,19 @@ class TestProcessEventReporter:
     """ProcessEventReporter puts events onto a multiprocessing Queue."""
 
     def test_report_and_is_direct(self) -> None:
-        queue: MultiprocessingQueue = MultiprocessingQueue()
+        queue: Queue[bytes] = Queue()
         reporter = ProcessEventReporter(queue)
         assert reporter.is_direct is False
 
         reporter.report("test_event", {"key": "value"})
 
-        event = queue.get(timeout=1)
+        event = pickle.loads(queue.get(timeout=1))
         assert event.type == "test_event"
         assert event.data["key"] == "value"
-        queue.close()
 
     def test_error_handling(self, caplog) -> None:
         queue = Mock()
-        queue.put.side_effect = RuntimeError("Queue error")
+        queue.put_nowait.side_effect = RuntimeError("Queue error")
         reporter = ProcessEventReporter(queue)
 
         reporter.report("test_event", {"key": "value"})
@@ -75,7 +81,18 @@ class TestProcessEventReporter:
         assert "Error reporting event test_event" in caplog.text
         assert "Queue error" in caplog.text
 
-    def test_close(self) -> None:
-        queue: MultiprocessingQueue = MultiprocessingQueue()
+    def test_overflow_is_reported(self, caplog) -> None:
+        queue = Mock()
+        queue.put_nowait.side_effect = Full()
         reporter = ProcessEventReporter(queue)
-        reporter.close()  # Should not raise
+        reporter.report("test_event", {})
+        assert "worker queue is full" in caplog.text
+
+    def test_unserializable_event_is_reported_and_valid_event_survives(self, caplog) -> None:
+        queue: Queue[bytes] = Queue(maxsize=2)
+        reporter = ProcessEventReporter(queue)
+        reporter.report("invalid", {"callback": lambda: None})
+        reporter.report("valid", {"value": 2})
+        assert pickle.loads(queue.get(timeout=1)).type == "valid"
+        assert queue.empty()
+        assert "Error reporting event invalid" in caplog.text

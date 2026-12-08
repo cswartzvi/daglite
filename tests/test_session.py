@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -68,6 +70,40 @@ class TestSessionLifecycle:
             with session():
                 raise RuntimeError("test")
         assert SessionContext._get() is None
+
+    def test_final_reporting_waits_for_an_accepted_handler(self) -> None:
+        entered, release = Event(), Event()
+        order: list[str] = []
+
+        class Observer(SerializablePlugin):
+            def register_event_handlers(self, registry) -> None:
+                registry.register("work", self.handle)
+
+            def handle(self, _event_type, _data) -> None:
+                order.append("start")
+                entered.set()
+                assert release.wait(timeout=5)
+                order.append("finish")
+
+            @hook_impl
+            def after_session_end(self) -> None:
+                order.append("report")
+
+        def run() -> None:
+            with session(plugins=[Observer()]) as ctx:
+                ctx.event_reporter.report("work", {})
+
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            finished = callers.submit(run)
+            try:
+                assert entered.wait(timeout=5)
+                assert order == ["start"]
+                assert not finished.done()
+            finally:
+                release.set()
+            finished.result(timeout=5)
+
+        assert order == ["start", "finish", "report"]
 
     @pytest.mark.parametrize("fail_at", ["startup", "shutdown"])
     def test_hook_failure_releases_resources(self, fail_at: str) -> None:
@@ -260,6 +296,63 @@ class TestAsyncSession:
             asyncio.run(_test())
         assert SessionContext._get() is None
 
+    @pytest.mark.parametrize("cancel_shutdown", [False, True])
+    def test_shutdown_drains_handlers_that_need_the_loop(self, cancel_shutdown: bool) -> None:
+        async def check() -> None:
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            handling = asyncio.Event()
+            release = asyncio.Event()
+            order: list[str] = []
+
+            async def finish_event() -> None:
+                handling.set()
+                await release.wait()
+                await asyncio.to_thread(order.append, "handled")
+
+            class Observer(SerializablePlugin):
+                def register_event_handlers(self, registry) -> None:
+                    registry.register("work", self.handle)
+
+                def handle(self, _event_type, _data) -> None:
+                    future = asyncio.run_coroutine_threadsafe(finish_event(), loop)
+                    try:
+                        future.result(timeout=3)
+                    except TimeoutError:
+                        future.cancel()
+                        raise
+
+                @hook_impl
+                def after_session_end(self) -> None:
+                    assert asyncio.get_running_loop() is loop
+                    order.append("reported")
+
+            async def run_session() -> None:
+                async with async_session(plugins=Observer()) as ctx:
+                    ctx.event_reporter.report("work", {})
+
+            session_task = asyncio.create_task(run_session())
+            try:
+                await asyncio.wait_for(handling.wait(), timeout=3)
+                if cancel_shutdown:
+                    for _ in range(2):
+                        session_task.cancel()
+                        await asyncio.sleep(0)
+                        assert not session_task.done()
+                assert order == []
+            finally:
+                release.set()
+
+            if cancel_shutdown:
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(session_task, timeout=3)
+            else:
+                await asyncio.wait_for(session_task, timeout=3)
+
+            assert order == ["handled", "reported"]
+
+        asyncio.run(check())
+
 
 class TestNestedSessions:
     """Sessions can be nested; inner overrides outer."""
@@ -287,9 +380,9 @@ class TestStopProcessorsErrorHandling:
 
         ctx = MagicMock()
         mgr = MagicMock()
-        mgr.deactivate.side_effect = RuntimeError("backend stop failed")
+        mgr.close.side_effect = RuntimeError("backend stop failed")
         # Should not raise
-        _stop_processors(ctx, mgr, None)
+        _stop_processors(ctx, mgr)
 
     def test_event_processor_stop_exception_swallowed(self) -> None:
         from unittest.mock import MagicMock
@@ -301,4 +394,4 @@ class TestStopProcessorsErrorHandling:
         ctx.event_processor.stop.side_effect = RuntimeError("processor stop failed")
         mgr = MagicMock()
         # Should not raise
-        _stop_processors(ctx, mgr, None)
+        _stop_processors(ctx, mgr)

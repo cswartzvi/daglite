@@ -3,44 +3,181 @@
 from __future__ import annotations
 
 import logging
+import os
+import pickle
+import time
 from dataclasses import dataclass
 from dataclasses import field
-from typing import Any, Callable, Hashable
-
-from typing_extensions import override
-
-from daglite._processor import BackgroundQueueProcessor
+from queue import Empty
+from queue import Queue
+from threading import Event
+from threading import Lock
+from threading import Thread
+from threading import current_thread
+from threading import get_ident
+from typing import Any, Callable, Hashable, Protocol
+from uuid import UUID
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
 
-class EventProcessor(BackgroundQueueProcessor):
-    """Background processor for dispatching events from workers to coordinator."""
+EVENT_QUEUE_SIZE = 1024
 
-    def __init__(self, registry: EventRegistry):
-        """
-        Initialize processor with event registry.
 
-        Args:
-            registry: Registry containing event handlers
-        """
-        super().__init__(name="EventProcessor")
+class _EventQueue(Protocol):
+    def get_nowait(self) -> object: ...
+
+
+@dataclass
+class _EventSource:
+    queue: _EventQueue
+    closing: bool = False
+    drained: Event = field(default_factory=Event)
+
+
+class EventProcessor:
+    """Dispatch local and worker notifications on a single coordinator thread."""
+
+    def __init__(self, registry: EventRegistry, *, max_pending: int = EVENT_QUEUE_SIZE) -> None:
         self._registry = registry
+        self._local: Queue[PluginEvent] = Queue(maxsize=max_pending)
+        self._sources: dict[UUID, _EventSource] = {}
+        self._lock = Lock()
+        self._wake = Event()
+        self._thread: Thread | None = None
+        self._accepting = False
+
+    def start(self) -> None:
+        """Start consuming events before opening the queues to producers."""
+        with self._lock:
+            if self._thread is not None:
+                return
+            thread = Thread(target=self._run, daemon=True, name="DagliteEvents")
+            thread.start()
+            self._thread = thread
+            self._accepting = True
 
     def dispatch(self, event: PluginEvent) -> None:
-        """
-        Dispatch event immediately (bypass background processing).
+        """Enqueue a notification from a producer in the coordinator process."""
+        with self._lock:
+            if not self._accepting:
+                raise RuntimeError("Event processor is closed")
+            self._local.put_nowait(event)
+            self._wake.set()
 
-        Can be used for direct event dispatching from same process.
+    def add_source(self, queue: _EventQueue) -> UUID:
+        """Attach an IPC queue from a running backend."""
+        source_id = uuid4()
+        with self._lock:
+            if not self._accepting:
+                raise RuntimeError("Event processor is closed")
+            self._sources[source_id] = _EventSource(queue)
+            self._wake.set()
+        return source_id
 
-        Args:
-            event: `Event` to dispatch
-        """
-        self._registry.dispatch(event.type, event.data)
+    def remove_source(self, source_id: UUID) -> None:
+        """Wait for a stopped backend's accepted events before releasing its IPC queue."""
+        with self._lock:
+            source = self._sources.get(source_id)
+            if source is None:
+                return
+            self._reject_consumer_wait()
+            source.closing = True
+            self._wake.set()
+        source.drained.wait()
 
-    @override
-    def _handle_item(self, item: PluginEvent) -> None:
-        self._registry.dispatch(item.type, item.data)
+    def stop(self) -> None:
+        """Close submissions and wait for the consumer to finish accepted events."""
+        with self._lock:
+            thread = self._thread
+            if thread is None:
+                return
+            self._reject_consumer_wait()
+            self._accepting = False
+            for source in self._sources.values():
+                source.closing = True
+            self._wake.set()
+        thread.join()
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
+
+    def _reject_consumer_wait(self) -> None:
+        if self._thread is current_thread():
+            raise RuntimeError("An event handler cannot wait for the event consumer")
+
+    def _run(self) -> None:
+        try:
+            while True:
+                self._wake.clear()
+                with self._lock:
+                    sources = tuple(self._sources.items())
+                    if not self._accepting and not sources and self._local.empty():
+                        return
+
+                received = self._consume_local()
+                for source_id, source in sources:
+                    if self._consume_source(source_id, source):
+                        received = True
+
+                if not received:
+                    # IPC arrivals cannot signal the thread's local wake event.
+                    self._wake.wait(timeout=0.01 if sources else None)
+        finally:
+            with self._lock:
+                self._accepting = False
+                for source in self._sources.values():
+                    source.drained.set()
+                self._sources.clear()
+
+    def _consume_local(self) -> bool:
+        try:
+            event = self._local.get_nowait()
+        except Empty:
+            return False
+        self._handle(event)
+        return True
+
+    def _consume_source(self, source_id: UUID, source: _EventSource) -> bool:
+        with self._lock:
+            # A queue can only be declared drained if producers had stopped before this read.
+            closing = source.closing
+        try:
+            payload = source.queue.get_nowait()
+        except Empty:
+            if closing:
+                self._detach(source_id, source)
+            return False
+        except (EOFError, OSError):
+            logger.exception("Event transport closed before it drained")
+            self._detach(source_id, source)
+            return False
+
+        if not isinstance(payload, bytes):
+            logger.warning("Ignoring an invalid plugin event envelope")
+            return True
+        try:
+            event = pickle.loads(payload)
+        except Exception:
+            logger.exception("Could not decode a plugin event")
+        else:
+            self._handle(event)
+        return True
+
+    def _detach(self, source_id: UUID, source: _EventSource) -> None:
+        with self._lock:
+            del self._sources[source_id]
+            source.drained.set()
+
+    def _handle(self, event: object) -> None:
+        if not isinstance(event, PluginEvent) or event.schema_version != 1:
+            logger.warning("Ignoring an invalid plugin event envelope")
+            return
+        try:
+            self._registry.dispatch(event.type, event.data)
+        except Exception:
+            logger.exception("Could not dispatch a plugin event")
 
 
 class EventRegistry:
@@ -51,6 +188,7 @@ class EventRegistry:
     """
 
     def __init__(self) -> None:
+        self._lock = Lock()
         self._handlers: dict[Hashable, list[Callable[[Hashable, dict[str, Any]], None]]] = {}
 
     # NOTE: The methods should use `event_type` and `event_data` instead of `PluginEvent` to avoid
@@ -69,7 +207,8 @@ class EventRegistry:
             event_type: Event type used to identify the event; must be hashable.
             handler: Callable that takes event type and data dict as arguments.
         """
-        self._handlers.setdefault(event_type, []).append(handler)
+        with self._lock:
+            self._handlers.setdefault(event_type, []).append(handler)
 
     def dispatch(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
         """
@@ -82,7 +221,9 @@ class EventRegistry:
             event_type: Event type to dispatch; must be hashable.
             event_data: Optional dict of event data to pass to handlers.
         """
-        for handler in self._handlers.get(event_type, []):
+        with self._lock:
+            handlers = tuple(self._handlers.get(event_type, ()))
+        for handler in handlers:
             try:
                 handler(event_type, event_data or {})
             except Exception as e:
@@ -112,3 +253,9 @@ class PluginEvent:
 
     type: Hashable
     data: dict[str, Any] = field(default_factory=dict)
+    session_id: UUID | None = None
+    task_id: UUID | None = None
+    process_id: int = field(default_factory=os.getpid)
+    thread_id: int = field(default_factory=get_ident)
+    timestamp: float = field(default_factory=time.time)
+    schema_version: int = 1

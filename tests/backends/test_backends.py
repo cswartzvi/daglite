@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
+from os import _exit
 from queue import Queue
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +13,7 @@ import pytest
 
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
+from daglite._resolvers import resolve_event_reporter
 from daglite.backends.local import ProcessBackend
 from daglite.backends.local import _process_submit
 from daglite.backends.local import _ProcessSubmitContext
@@ -22,11 +25,8 @@ from daglite.session import session
 def started_backend(request):
     """Yield a started Backend inside a properly initialized session."""
     name = request.param
-    with session(backend=name) as ctx:
-        mgr = BackendManager(session=ctx, settings=ctx.settings)
-        backend = mgr.get(name)
-        yield backend
-        mgr.stop()
+    with session(backend=name):
+        yield BackendManager.get_active().get(name)
 
 
 # Module-level picklable helpers (required for ProcessBackend)
@@ -38,6 +38,13 @@ def _double(x: int) -> int:
 
 def _boom(x: int) -> int:
     raise ValueError("kaboom")
+
+
+def _report_and_exit() -> None:
+    reporter = resolve_event_reporter()
+    assert reporter is not None
+    reporter.report("before-exit", {"value": 1})
+    _exit(1)
 
 
 class TestBackendSubmit:
@@ -75,16 +82,17 @@ class TestProcessSubmitHelpers:
     def test_failed_process_start_releases_registered_event_queue(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        queues: list[TrackedQueue] = []
+        closed: list[bool] = []
 
-        class TrackedQueue(Queue):
-            def __init__(self) -> None:
-                super().__init__()
-                self.closed = False
-                queues.append(self)
+        class TrackedManager:
+            def __enter__(self):
+                return self
 
-            def close(self) -> None:
-                self.closed = True
+            def __exit__(self, *args) -> None:
+                closed.append(True)
+
+            def Queue(self, *, maxsize: int) -> Queue[object]:
+                return Queue(maxsize=maxsize)
 
         def fail_serialization(_context: BackendContext) -> dict[str, Any]:
             raise ValueError("cannot serialize worker configuration")
@@ -92,7 +100,7 @@ class TestProcessSubmitHelpers:
         monkeypatch.setattr(
             ProcessBackend,
             "_determine_mp_context",
-            staticmethod(lambda: SimpleNamespace(Queue=TrackedQueue)),
+            staticmethod(lambda: SimpleNamespace(Manager=TrackedManager)),
         )
         monkeypatch.setattr(BackendContext, "to_dict", fail_serialization)
 
@@ -102,6 +110,19 @@ class TestProcessSubmitHelpers:
             with pytest.raises(ValueError, match="cannot serialize worker configuration"):
                 mgr.get("process")
 
-            assert len(queues) == 1
-            assert all(q.closed for q in queues)
+            assert closed == [True]
             assert not ctx.event_processor._sources
+
+    def test_worker_exit_preserves_an_accepted_notification(self) -> None:
+        received: list[int] = []
+        with session() as ctx:
+            assert ctx.event_processor is not None
+            ctx.event_processor._registry.register(
+                "before-exit", lambda _, data: received.append(data["value"])
+            )
+            backend = BackendManager.get_active().get("process")
+            result = backend.submit(_report_and_exit, ())
+            with pytest.raises(BrokenProcessPool):
+                result.result(timeout=15)
+
+        assert received == [1]

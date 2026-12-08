@@ -30,7 +30,7 @@ class SessionLifecycleSpecs:
         duration: float,
     ) -> None:
         """
-        Called when a session or workflow ends.
+        Called after backends have stopped and accepted notifications have been dispatched.
 
         Args:
             session_id: Unique identifier for this session.

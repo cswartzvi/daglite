@@ -85,11 +85,15 @@ class BackendManager:
     def deactivate(self, token: Token[BackendManager | None]) -> None:
         """Close this manager, stop its backends, and restore the previous manager."""
         try:
-            with self._lock:
-                self._closed = True
-            self._stop_backends(wait_for_shutdown=True)
+            self.close()
         finally:
             self._active.reset(token)
+
+    def close(self) -> None:
+        """Close submissions and wait for owned backends to stop."""
+        with self._lock:
+            self._closed = True
+        self._stop_backends(wait_for_shutdown=True)
 
     @classmethod
     def _get_global(cls) -> BackendManager:
