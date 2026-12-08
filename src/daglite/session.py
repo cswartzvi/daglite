@@ -46,7 +46,6 @@ from pluggy import PluginManager
 
 from daglite._context import SessionContext
 from daglite.cache.store import CacheStore
-from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.events import EventProcessor
 from daglite.settings import DagliteSettings
 
@@ -64,7 +63,7 @@ def session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
+    plugins: object | None = None,
     settings: DagliteSettings | None = None,
 ) -> Iterator[SessionContext]:
     """
@@ -73,7 +72,7 @@ def session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        plugins: Extra plugin instances for this session only.
+        plugins: A plugin instance, named registration, or list for this session only.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
     Yields:
@@ -99,7 +98,7 @@ async def async_session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
+    plugins: object | None = None,
     settings: DagliteSettings | None = None,
 ) -> AsyncIterator[SessionContext]:
     """
@@ -108,7 +107,7 @@ async def async_session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        plugins: Extra plugin instances for this session only.
+        plugins: A plugin instance, named registration, or list for this session only.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
     Yields:
@@ -136,7 +135,7 @@ def _build_context(
     *,
     backend: str | None,
     cache_store: str | CacheStore | None,
-    plugins: list[SerializablePlugin] | None,
+    plugins: list[object] | None,
     settings: DagliteSettings | None,
 ) -> SessionContext:
     """Assemble a session context from the provided arguments and global defaults."""
@@ -168,18 +167,22 @@ def _build_context(
     return context
 
 
-def _setup_plugins(plugins: list[Any]) -> tuple[PluginManager, EventProcessor]:
+def _setup_plugins(plugins: list[object]) -> tuple[PluginManager, EventProcessor]:
     """
     Creates a plugin manager and event processor for this session.
 
     Follows the same pattern as `engine._setup_plugin_system`.
     """
+    from daglite.logging.plugin import _register_worker_log_receiver
     from daglite.plugins.events import EventProcessor
     from daglite.plugins.events import EventRegistry
     from daglite.plugins.manager import build_plugin_manager
 
     registry = EventRegistry()
     plugin_manager = build_plugin_manager(plugins, registry)
+    _register_worker_log_receiver(
+        registry, (plugin for _, plugin in plugin_manager.list_name_plugin())
+    )
     event_processor = EventProcessor(registry)
     return plugin_manager, event_processor
 

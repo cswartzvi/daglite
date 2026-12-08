@@ -1,6 +1,25 @@
 # Creating Plugins
 
-<!-- TODO: Implementing custom plugins via pluggy -->
+## Plugin placement
+
+Use `register_plugins(...)` to set defaults for subsequent sessions, or pass `plugins=...` to `session()` or `async_session()` for one session. Plain plugin instances run in the coordinator process, which includes inline and thread-backed task hooks.
+
+Use `PluginRegistration` to give a plugin a stable name. Set `placement="worker"` to run its hooks in process workers. Each process constructs its own instance from `to_config()` and `from_config()` on an importable class. The configuration must be pickle-serializable. Daglite preserves the registration name across that reconstruction, so two instances of the same class can have different configurations. Names must be unique within a session.
+
+```python
+from daglite import session
+from daglite.plugins import PluginRegistration, register_plugins
+
+register_plugins(PluginRegistration("progress", ProgressPlugin()))
+
+with session(
+    backend="process",
+    plugins=[PluginRegistration("audit", AuditPlugin(), placement="worker")],
+):
+    ...
+```
+
+Here, `ProgressPlugin` owns the progress state and subscribes to coordinator events. `AuditPlugin` implements the configuration methods and can publish notifications from its process worker hooks.
 
 ## Event handlers
 

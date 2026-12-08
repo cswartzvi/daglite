@@ -2,11 +2,14 @@
 
 import importlib
 import logging
+import pickle
 from inspect import isclass
-from typing import Any
+from typing import Any, TypedDict
 
 from pluggy import PluginManager
 
+from daglite.plugins.base import PluginRegistration
+from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.base import isinstance_event_handler_plugin
 from daglite.plugins.base import isinstance_serializable_plugin
 from daglite.plugins.base import issubclass_serializable_plugin
@@ -16,32 +19,37 @@ from .hooks.markers import HOOK_NAMESPACE
 
 logger = logging.getLogger(__name__)
 
-_PLUGIN_MANAGER: PluginManager | None = None
+
+class _DaglitePluginManager(PluginManager):
+    def __init__(self) -> None:
+        super().__init__(HOOK_NAMESPACE)
+        self.worker_plugins: dict[str, SerializablePlugin] = {}
+
+
+class _WorkerPluginConfig(TypedDict):
+    class_path: str
+    config: dict[str, Any]
+
+
+_PLUGIN_MANAGER: _DaglitePluginManager | None = None
 
 
 # region Public API
 
 
-def register_plugins(*plugins: Any, _plugin_manager: PluginManager | None = None) -> None:
+def register_plugins(*plugins: object) -> None:
     """
-    Registers daglite plugins with the global plugin manager.
+    Register global plugin defaults for subsequent sessions.
 
-    This function can be used by the user to register custom plugins globally. Note that the
-    plugins registered here will be present in all evaluation contexts, however they will not
-    run outside of the evaluation process (e.g., start immediately upon registration).
+    Plain plugin instances run in the coordinator process. Use a named
+    `PluginRegistration` with worker placement for process workers.
 
     Args:
-        plugins: Plugin instances to register.
+        plugins: Plugin instances or explicit registrations.
     """
-    _plugin_manager = _plugin_manager if _plugin_manager else _get_global_plugin_manager()
+    manager = _get_global_plugin_manager()
     for plugin in plugins:
-        if not _plugin_manager.is_registered(plugin):
-            if isclass(plugin):
-                raise TypeError(
-                    "daglite expects plugins to be registered as instances. "
-                    "Have you forgotten the `()` when registering a plugin class?"
-                )
-            _plugin_manager.register(plugin)
+        _register_plugin(manager, plugin)
 
 
 def has_plugin(*plugin_types: type) -> bool:
@@ -61,96 +69,106 @@ def has_plugin(*plugin_types: type) -> bool:
     """
     manager = _get_global_plugin_manager()
     return any(
-        isinstance(p, plugin_types) for p in manager.get_plugins() if not isinstance(p, type)
+        isinstance(p, plugin_types)
+        for p in (*manager.get_plugins(), *manager.worker_plugins.values())
     )
 
 
 # region Internal API
 
 
-def build_plugin_manager(plugins: Any | list[Any], registry: EventRegistry) -> PluginManager:
-    """
-    Creates a new plugin manager with both global and execution-specific plugins.
+def _register_plugin(manager: _DaglitePluginManager, registration: object) -> None:
+    if isinstance(registration, PluginRegistration):
+        name = registration.name
+        plugin = registration.plugin
+        placement = registration.placement
+    else:
+        plugin = registration
+        name = manager.get_canonical_name(plugin)
+        placement = "coordinator"
 
-    This is the canonical way to create a PluginManager for a specific execution context,
-    ensuring that both global and execution-specific plugins are registered.
+    if isclass(plugin):
+        raise TypeError(
+            "daglite expects plugins to be registered as instances. "
+            "Have you forgotten the `()` when registering a plugin class?"
+        )
 
-    Args:
-        plugins: Additional plugin implementations to register.
-        registry: Event registry for event handling.
+    if not isinstance(registration, PluginRegistration) and manager.is_registered(plugin):
+        return
 
-    Returns:
-        A new PluginManager with global + execution-specific plugins.
-    """
-    plugins = plugins if isinstance(plugins, list) else [plugins]
+    if name in manager.worker_plugins:
+        if placement == "worker" and manager.worker_plugins[name] is plugin:
+            return
+        raise ValueError(f"Plugin name {name!r} is already registered.")
 
-    # Create new manager with hook specs
-    new_manager = _create_plugin_manager()
+    if placement == "worker":
+        if manager.has_plugin(name):
+            raise ValueError(f"Plugin name {name!r} is already registered.")
+        if not isinstance_serializable_plugin(plugin):
+            raise TypeError(f"Worker plugin {name!r} must implement to_config() and from_config().")
+        manager.worker_plugins[name] = plugin
+    elif manager.get_name(plugin) != name:
+        manager.register(plugin, name=name)
 
-    # Copy global hooks
+
+def build_plugin_manager(plugins: list[object], registry: EventRegistry) -> PluginManager:
+    """Create a session plugin manager and register its coordinator callbacks."""
+    manager = _create_plugin_manager()
     global_manager = _get_global_plugin_manager()
-    for plugin in global_manager.get_plugins():
-        if not new_manager.is_registered(plugin):  # pragma: no branch
-            new_manager.register(plugin)
+    for name, plugin in global_manager.list_name_plugin():
+        if plugin is not None:
+            manager.register(plugin, name=name)
+    manager.worker_plugins.update(global_manager.worker_plugins)
 
-    # Add execution-specific plugins
-    register_plugins(*plugins, _plugin_manager=new_manager)
+    for plugin in plugins:
+        _register_plugin(manager, plugin)
 
-    # Register event handlers from handler  plugins
-    for plugin in new_manager.get_plugins():
-        if isinstance_event_handler_plugin(plugin):  # pragma: no cover
+    for _, plugin in manager.list_name_plugin():
+        if isinstance_event_handler_plugin(plugin):
             plugin.register_event_handlers(registry)
-
-    return new_manager
-
-
-def serialize_plugin_manager(plugin_manager: PluginManager) -> dict[str, Any]:
-    """
-    Serialize the given PluginManager's serializable plugins to a config dict.
-
-    Args:
-        plugin_manager: The PluginManager to serialize.
-
-    Returns:
-        A dict mapping plugin class names to their serialized config.
-    """
-    plugin_configs: dict[str, Any] = {}
-    for plugin in plugin_manager.get_plugins():
-        if isinstance_serializable_plugin(plugin):
-            cls = plugin.__class__
-            fqcn = f"{cls.__module__}.{cls.__qualname__}"
-            plugin_configs[fqcn] = plugin.to_config()
-    return plugin_configs
+    return manager
 
 
-def deserialize_plugin_manager(plugin_configs: dict[str, Any]) -> PluginManager:
-    """
-    Deserialize a PluginManager from a config dict of plugin class names to configs.
+def serialize_plugin_manager(
+    plugin_manager: PluginManager,
+) -> dict[str, _WorkerPluginConfig]:
+    """Capture the configuration of explicitly placed worker plugins by registration name."""
+    configs: dict[str, _WorkerPluginConfig] = {}
+    if not isinstance(plugin_manager, _DaglitePluginManager):
+        return configs
 
-    Args:
-        plugin_configs: A dict mapping plugin class names to their serialized config.
+    for name, plugin in plugin_manager.worker_plugins.items():
+        cls = type(plugin)
+        class_path = f"{cls.__module__}.{cls.__qualname__}"
+        if _resolve_class_from_path(class_path) is not cls:
+            raise TypeError(f"Worker plugin {name!r} must have an importable class: {class_path}")
+        try:
+            config = plugin.to_config()
+            if not isinstance(config, dict):
+                raise TypeError("to_config() must return a dict.")
+            pickle.dumps(config)
+        except Exception as exc:
+            raise TypeError(
+                f"Could not serialize configuration for worker plugin {name!r}"
+            ) from exc
+        configs[name] = {"class_path": class_path, "config": config}
+    return configs
 
-    Returns:
-        A PluginManager with the deserialized plugins registered.
-    """
-    plugin_manager = _create_plugin_manager()
 
-    for class_path, plugin_config in plugin_configs.items():
+def deserialize_plugin_manager(plugin_configs: dict[str, _WorkerPluginConfig]) -> PluginManager:
+    """Rebuild worker plugins with fresh state under their original registration names."""
+    manager = _create_plugin_manager()
+    for name, entry in plugin_configs.items():
+        class_path = entry["class_path"]
         plugin_class = _resolve_class_from_path(class_path)
-
-        if plugin_class is None:
-            logger.warning(f"Could not resolve plugin class '{class_path}' for deserialization.")
-            continue
-
-        # Ensure plugin class supports from_config
         if not issubclass_serializable_plugin(plugin_class):
-            logger.warning(f"Plugin class '{class_path}' is not serializable.")
-            continue
-
-        plugin_instance = plugin_class.from_config(plugin_config)
-        plugin_manager.register(plugin_instance)
-
-    return plugin_manager
+            raise TypeError(f"Could not import serializable worker plugin {name!r}: {class_path}")
+        try:
+            plugin = plugin_class.from_config(entry["config"])
+        except Exception as exc:
+            raise RuntimeError(f"Could not initialize worker plugin {name!r}") from exc
+        manager.register(plugin, name=name)
+    return manager
 
 
 def create_null_plugin_manager() -> PluginManager:
@@ -172,7 +190,7 @@ def reset_global_plugin_manager() -> None:
 # region Helpers
 
 
-def _initialize_plugin_system() -> PluginManager:
+def _initialize_plugin_system() -> _DaglitePluginManager:
     """Initializes hooks for the daglite library."""
     manager = _create_plugin_manager()
     global _PLUGIN_MANAGER
@@ -180,19 +198,19 @@ def _initialize_plugin_system() -> PluginManager:
     return manager
 
 
-def _get_global_plugin_manager() -> PluginManager:
+def _get_global_plugin_manager() -> _DaglitePluginManager:
     """Returns initialized global plugin manager or raises an exception."""
     plugin_manager = _PLUGIN_MANAGER
     plugin_manager = _initialize_plugin_system() if plugin_manager is None else plugin_manager
     return plugin_manager
 
 
-def _create_plugin_manager() -> PluginManager:
+def _create_plugin_manager() -> _DaglitePluginManager:
     """Create a new PluginManager instance and register daglite's hook specs."""
     from .hooks.specs import SessionLifecycleSpecs
     from .hooks.specs import WorkerSideNodeSpecs
 
-    manager = PluginManager(HOOK_NAMESPACE)
+    manager = _DaglitePluginManager()
     manager.add_hookspecs(SessionLifecycleSpecs)
     manager.add_hookspecs(WorkerSideNodeSpecs)
 

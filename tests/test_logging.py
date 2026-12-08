@@ -76,36 +76,16 @@ class TestGetLogger:
         lgr = get_logger("custom.logger")
         assert lgr.logger.name == "custom.logger"
 
-    def test_no_reporter_no_reporter_handler(self) -> None:
-        lgr = get_logger("test.no_reporter")
-        assert not any(isinstance(h, _ReporterHandler) for h in lgr.logger.handlers)
-
-    def test_direct_reporter_no_handler(self) -> None:
-        mock_reporter = Mock(is_direct=True)
-
-        with patch("daglite.logging.core.resolve_event_reporter", return_value=mock_reporter):
-            lgr = get_logger("test.direct")
-            assert not any(isinstance(h, _ReporterHandler) for h in lgr.logger.handlers)
-
-    def test_process_reporter_adds_handler(self) -> None:
-        mock_reporter = Mock(is_direct=False)
-
-        with patch("daglite.logging.core.resolve_event_reporter", return_value=mock_reporter):
-            lgr = get_logger("test.process_reporter")
-            base = lgr.logger
-            assert any(isinstance(h, _ReporterHandler) for h in base.handlers)
-            assert base.level == logging.DEBUG
-            assert base.propagate is False
-
-    def test_no_duplicate_handlers(self) -> None:
-        mock_reporter = Mock(is_direct=False)
-
-        with patch("daglite.logging.core.resolve_event_reporter", return_value=mock_reporter):
-            get_logger("test.dedupe")
-            get_logger("test.dedupe")
-            base = logging.getLogger("test.dedupe")
-            reporter_h = [h for h in base.handlers if isinstance(h, _ReporterHandler)]
-            assert len(reporter_h) == 1
+    def test_get_logger_leaves_configured_handlers_in_place(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        logger = logging.getLogger("test.configured")
+        handler = logging.NullHandler()
+        monkeypatch.setattr(logger, "handlers", [handler])
+        monkeypatch.setattr(logger, "propagate", False)
+        assert get_logger(logger.name).logger is logger
+        assert logger.handlers == [handler]
+        assert not logger.propagate
 
     def test_inside_task_context_uses_task_logger(self) -> None:
         """When a TaskContext is active, ``get_logger`` uses the tasks logger."""
@@ -155,8 +135,7 @@ class TestReporterHandler:
         fallback = Mock(spec=logging.Handler, level=logging.WARNING)
         monkeypatch.setattr(logging, "lastResort", fallback)
 
-        with patch("daglite.logging.core.resolve_event_reporter", return_value=reporter):
-            get_logger("daglite")
+        monkeypatch.setattr(logging.getLogger(), "handlers", [_ReporterHandler(reporter)])
         reporter.report("progress", {})
 
         queue.put_nowait.assert_called_once()
@@ -177,8 +156,8 @@ class TestReporterHandler:
         assert call_args[0][0] == LOGGER_EVENT
         payload = call_args[0][1]
         assert payload["name"] == "test.emit"
-        assert payload["level"] == "INFO"
-        assert payload["message"] == "Test message"
+        assert payload["levelno"] == logging.INFO
+        assert payload["msg"] == "Test message"
 
     def test_emit_skips_already_forwarded(self) -> None:
         mock_reporter = Mock()
@@ -190,6 +169,21 @@ class TestReporterHandler:
 
         handler.emit(record)
         assert not mock_reporter.report.called
+
+    def test_emit_skips_logging_from_inside_the_transport(self) -> None:
+        reporter = Mock()
+        handler = _ReporterHandler(reporter)
+        record = logging.LogRecord(
+            "test.transport", logging.INFO, "worker.py", 1, "message", (), None
+        )
+
+        def report(*args) -> None:
+            if reporter.report.call_count == 1:
+                handler.emit(record)
+
+        reporter.report.side_effect = report
+        handler.emit(record)
+        reporter.report.assert_called_once()
 
     def test_emit_with_exception(self) -> None:
         import sys
@@ -206,8 +200,8 @@ class TestReporterHandler:
 
         handler.emit(record)
         payload = mock_reporter.report.call_args[0][1]
-        assert "exc_info" in payload
-        assert "ValueError" in payload["exc_info"]
+        assert payload["exc_info"] is None
+        assert "ValueError" in payload["exc_text"]
 
 
 class TestCentralizedLoggingPlugin:
@@ -221,91 +215,52 @@ class TestCentralizedLoggingPlugin:
 
     def test_filtered_by_level(self, caplog) -> None:
         plugin = CentralizedLoggingPlugin(level=logging.WARNING)
-        data = {
-            "name": "test.logger",
-            "level": "INFO",
-            "message": "Should be filtered",
-            "extra": {},
-        }
+        info = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            plugin._handle_log_event(LOGGER_EVENT, data)
-        assert "Should be filtered" not in caplog.text
+            plugin._handle_log_event(LOGGER_EVENT, vars(info))
+        assert "info" not in caplog.text
 
-    def test_passes_above_threshold(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.WARNING)
-        data = {
-            "name": "test.logger",
-            "level": "WARNING",
-            "message": "Warning message",
-            "extra": {},
-        }
-        with caplog.at_level(logging.DEBUG):
-            plugin._handle_log_event(LOGGER_EVENT, data)
-        assert "Warning message" in caplog.text
+    def test_coordinator_logger_level_is_respected(self, caplog) -> None:
+        plugin = CentralizedLoggingPlugin(level=logging.DEBUG)
+        record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
+        with caplog.at_level(logging.WARNING, logger=record.name):
+            plugin._handle_log_event(LOGGER_EVENT, vars(record))
+        assert caplog.records == []
 
-    def test_exception_info_reconstructed(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.ERROR)
-        data = {
-            "name": "test.logger",
-            "level": "ERROR",
-            "message": "Error occurred",
-            "exc_info": "Traceback:\n  ValueError: Test error",
-            "extra": {},
-        }
-        with caplog.at_level(logging.ERROR):
-            plugin._handle_log_event(LOGGER_EVENT, data)
-        assert "Error occurred" in caplog.text
+    def test_restores_log_record_fields_and_exception_text(self, caplog) -> None:
+        plugin = CentralizedLoggingPlugin(level=logging.INFO)
+        record = logging.LogRecord(
+            "test.logger", logging.ERROR, "/worker/module.py", 123, "failed", (), None, "do_work"
+        )
+        record.exc_text = "Traceback:\nValueError: Test error"
+        record.stack_info = "Worker stack"
+        record.process = 654
+        record.threadName = "worker-thread"
+        record.levelname = "CUSTOM"
+        payload = {**vars(record), "daglite_task_name": "test_task"}
+        with caplog.at_level(logging.INFO):
+            plugin._handle_log_event(LOGGER_EVENT, payload)
+        restored = caplog.records[-1]
+        assert restored.getMessage() == "failed"
+        assert restored.pathname == "/worker/module.py"
+        assert restored.filename == "module.py"
+        assert restored.lineno == 123
+        assert restored.funcName == "do_work"
+        assert restored.created == record.created
+        assert restored.process == 654
+        assert restored.threadName == "worker-thread"
+        assert restored.levelno == logging.ERROR
+        assert restored.levelname == "CUSTOM"
+        assert restored.exc_text == record.exc_text
+        assert restored.stack_info == "Worker stack"
+        assert vars(restored)["daglite_task_name"] == "test_task"
         assert "ValueError: Test error" in caplog.text
-
-    def test_extra_fields_restored_on_record(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.INFO)
-        data = {
-            "name": "test.logger",
-            "level": "INFO",
-            "message": "Test message",
-            "extra": {
-                "filename": "worker.py",
-                "lineno": 123,
-                "daglite_task_name": "test_task",
-            },
-        }
-        with caplog.at_level(logging.INFO):
-            plugin._handle_log_event(LOGGER_EVENT, data)
-        record = caplog.records[-1]
-        assert record.filename == "worker.py"
-        assert record.lineno == 123
-
-    def test_standard_fields_restored_on_record(self, caplog) -> None:
-        """Standard LogRecord fields in ``all_extra`` are restored via setattr."""
-        plugin = CentralizedLoggingPlugin(level=logging.INFO)
-        data = {
-            "name": "test.fields",
-            "level": "INFO",
-            "message": "With standard fields",
-            "extra": {
-                "pathname": "/worker/module.py",
-                "module": "module",
-                "funcName": "do_work",
-            },
-        }
-        with caplog.at_level(logging.INFO):
-            plugin._handle_log_event(LOGGER_EVENT, data)
-        record = caplog.records[-1]
-        assert record.pathname == "/worker/module.py"
-        assert record.module == "module"
-        assert record.funcName == "do_work"
 
 
 class TestLifecycleInit:
     def test_custom_level(self) -> None:
         plugin = LifecycleLoggingPlugin(level=logging.DEBUG)
         assert plugin._logger.logger.level == logging.DEBUG
-
-    def test_serialization_roundtrip(self) -> None:
-        plugin = LifecycleLoggingPlugin()
-        config = plugin.to_config()
-        restored = LifecycleLoggingPlugin.from_config(config)
-        assert isinstance(restored, LifecycleLoggingPlugin)
 
     def test_daglite_debug_assigns_handlers(self) -> None:
         with patch.dict(os.environ, {"DAGLITE_DEBUG": "1"}):

@@ -1,6 +1,7 @@
 """Interfaces for Daglite plugins."""
 
-from typing import Any, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from typing_extensions import TypeIs
 
@@ -51,8 +52,8 @@ class SerializablePlugin(Protocol):
     """
     Plugin that can be serialized for cross-process execution.
 
-    ProcessPool and distributed backends require plugins to be serializable.
-    Plugins implementing this protocol can reconstruct themselves on workers.
+    A plugin with worker placement must implement this protocol. Each process
+    worker reconstructs a fresh instance from the registration's configuration.
 
     Example:
     >>> class MyPlugin:
@@ -91,6 +92,21 @@ class SerializablePlugin(Protocol):
             New plugin instance
         """
         ...
+
+
+@dataclass(frozen=True)
+class PluginRegistration:
+    """Register a plugin under an explicit name in the coordinator or process workers."""
+
+    name: str
+    plugin: object
+    placement: Literal["coordinator", "worker"] = "coordinator"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Plugin registration requires a non-empty name.")
+        if self.placement not in ("coordinator", "worker"):
+            raise ValueError(f"Unknown plugin placement: {self.placement!r}")
 
 
 def isinstance_serializable_plugin(obj: Any) -> TypeIs[SerializablePlugin]:  # pragma: no cover

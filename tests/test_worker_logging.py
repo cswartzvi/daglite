@@ -1,0 +1,136 @@
+"""Process-worker logging and plugin placement through a real session."""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+from daglite import map_tasks
+from daglite import session
+from daglite import task
+from daglite._resolvers import resolve_plugin_manager
+from daglite.backends.manager import BackendManager
+from daglite.logging import CentralizedLoggingPlugin
+from daglite.logging import LifecycleLoggingPlugin
+from daglite.plugins import PluginRegistration
+from daglite.settings import DagliteSettings
+
+from .examples.plugins import SerializablePlugin
+
+
+def _log_without_plugin() -> int:
+    logging.getLogger("example.default").warning("plain worker log")
+    return os.getpid()
+
+
+def test_session_forwards_worker_logs_without_a_logging_plugin(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("daglite.plugins.manager._PLUGIN_MANAGER", None)
+    logger = logging.getLogger("example.default")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "level", logging.WARNING)
+
+    with session(settings=DagliteSettings(max_parallel_processes=1, cache_store=None)):
+        backend = BackendManager.get_active().get("process")
+        worker_pid = backend.submit(_log_without_plugin, ()).result(timeout=15)
+
+    assert worker_pid != os.getpid()
+    records = [record for record in caplog.records if record.name == logger.name]
+    assert [(record.getMessage(), record.process) for record in records] == [
+        ("plain worker log", worker_pid)
+    ]
+
+
+@task(cache=True)
+def report_from_worker(value: int) -> list[tuple[str, float, int]]:
+    logger = logging.getLogger("example.library")
+    logger.warning("worker computed %s", value, extra={"job_id": "example"})
+    logging.addLevelName(35, "WORKER_NOTICE")
+    try:
+        raise ValueError("worker exception")
+    except ValueError:
+        logger.log(35, "worker caught an exception", exc_info=True, stack_info=True)
+
+    manager = resolve_plugin_manager()
+    assert manager.get_plugin("coordinator") is None
+    states = []
+    for name in ("first", "second"):
+        plugin = manager.get_plugin(name)
+        assert isinstance(plugin, SerializablePlugin)
+        states.append((plugin.name, plugin.threshold, plugin.call_count))
+    return states
+
+
+def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    records: list[logging.LogRecord] = []
+
+    class Recorder(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logfile = tmp_path / "coordinator.log"
+    file_handler = logging.FileHandler(logfile, encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(levelname)s|%(name)s|%(message)s"))
+    library = logging.getLogger("example.library")
+    lifecycle = logging.getLogger("example.workflow")
+    for logger in (library, lifecycle):
+        monkeypatch.setattr(logger, "handlers", [file_handler])
+        monkeypatch.setattr(logger, "level", logging.INFO)
+        monkeypatch.setattr(logger, "propagate", False)
+    library.addHandler(Recorder())
+
+    coordinator = SerializablePlugin()
+    worker_first = SerializablePlugin(threshold=0.6, name="worker-a")
+    worker_second = SerializablePlugin(threshold=0.9, name="worker-b")
+    worker_first.call_count = 100
+    plugin = LifecycleLoggingPlugin(name=lifecycle.name, config={"version": 1, "incremental": True})
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=str(tmp_path / "cache"))
+
+    try:
+        with session(
+            backend="process",
+            plugins=[
+                plugin,
+                CentralizedLoggingPlugin(level=logging.WARNING),
+                PluginRegistration("coordinator", coordinator),
+                PluginRegistration("first", worker_first, placement="worker"),
+                PluginRegistration("second", worker_second, placement="worker"),
+            ],
+            settings=settings,
+        ):
+            expected = [[("worker-a", 0.6, 1), ("worker-b", 0.9, 1)]]
+            assert map_tasks(report_from_worker, [7]) == expected
+            assert map_tasks(report_from_worker, [7]) == expected
+    finally:
+        file_handler.close()
+
+    assert coordinator.call_count == 0
+    assert worker_first.call_count == 100
+    assert worker_second.call_count == 0
+    assert [record.getMessage() for record in records] == [
+        "worker computed 7",
+        "worker caught an exception",
+    ]
+    warning, error = records
+    assert warning.process is not None and warning.process != os.getpid()
+    assert warning.funcName == "report_from_worker"
+    assert warning.pathname == __file__
+    assert vars(warning)["job_id"] == "example"
+    assert vars(warning)["daglite_task_name"].startswith("report_from_worker")
+    assert error.levelno == 35
+    assert error.levelname == "WORKER_NOTICE"
+    assert error.exc_text is not None and "ValueError: worker exception" in error.exc_text
+    assert error.stack_info
+    log_text = logfile.read_text(encoding="utf-8")
+    assert log_text.count("WARNING|example.library|worker computed 7") == 1
+    assert "Starting task using process backend" in log_text
+    assert "Using cached result" in log_text
+    assert not (tmp_path / "run.log").exists()

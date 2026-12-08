@@ -123,8 +123,13 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
+        from daglite.logging.plugin import LifecycleLoggingPlugin
 
         assert self._session is not None
+        log_task_lifecycle = any(
+            isinstance(plugin, LifecycleLoggingPlugin)
+            for plugin in self._session.plugin_manager.get_plugins()
+        )
 
         with ExitStack() as cleanup:
             # A queue server acknowledges accepted events without a worker feeder thread.
@@ -141,6 +146,7 @@ class ProcessBackend(Backend):
                 context_data=context.to_dict(),
                 event_queue=event_queue,
                 session_id=self._session.session_id,
+                log_task_lifecycle=log_task_lifecycle,
             )
 
             self._executor = ProcessPoolExecutor(
@@ -183,6 +189,7 @@ class _ProcessPayload:
     context_data: dict[str, Any]
     event_queue: Any
     session_id: UUID
+    log_task_lifecycle: bool
 
 
 @dataclass(frozen=True)
@@ -211,12 +218,18 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     context variable so that tasks have access to session infrastructure (events, plugins,
     cache).
     """
+    from daglite.logging.core import _install_worker_log_forwarding
+    from daglite.logging.plugin import _TaskLifecycleHooks
     from daglite.plugins.reporters import ProcessEventReporter
 
     event_reporter = ProcessEventReporter(payload.event_queue, session_id=payload.session_id)
+    _install_worker_log_forwarding(event_reporter)
 
     ctx = BackendContext.from_dict(
         payload.context_data,
         event_reporter=event_reporter,
     )
+    if payload.log_task_lifecycle:
+        assert ctx.plugin_manager is not None
+        ctx.plugin_manager.register(_TaskLifecycleHooks())
     ctx.__enter__()

@@ -8,13 +8,15 @@ For execution-level plugin integration tests, see tests/integration/test_plugins
 
 import pytest
 
+from daglite.plugins import PluginRegistration
+from daglite.plugins.events import EventRegistry
 from daglite.plugins.manager import _create_plugin_manager
 from daglite.plugins.manager import _get_global_plugin_manager
 from daglite.plugins.manager import _initialize_plugin_system
+from daglite.plugins.manager import build_plugin_manager
 from daglite.plugins.manager import deserialize_plugin_manager
 from daglite.plugins.manager import register_plugins
 from daglite.plugins.manager import serialize_plugin_manager
-from tests.examples.plugins import AnotherSerializablePlugin
 from tests.examples.plugins import CounterPlugin
 from tests.examples.plugins import NonSerializablePlugin
 from tests.examples.plugins import SerializablePlugin
@@ -102,163 +104,86 @@ class TestHookManagerFunctions:
         set_global_settings(DagliteSettings())
 
 
-class TestPluginSerialization:
-    """Test plugin manager serialization and deserialization."""
+class TestPluginPlacement:
+    @pytest.fixture(autouse=True)
+    def _clean_globals(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("daglite.plugins.manager._PLUGIN_MANAGER", None)
 
-    def test_serialize_empty_plugin_manager(self) -> None:
-        """Serializing a plugin manager with no plugins returns empty dict."""
-        manager = _create_plugin_manager()
-        config = serialize_plugin_manager(manager)
-        assert config == {}
+    def test_coordinator_plugins_stay_in_session(self) -> None:
+        plugin = SerializablePlugin(name="coordinator")
+        register_plugins(PluginRegistration("local", plugin))
+        manager = build_plugin_manager([], EventRegistry())
+        assert manager.get_plugin("local") is plugin
+        assert serialize_plugin_manager(manager) == {}
 
-    def test_serialize_plugin_manager_with_serializable_plugin(self) -> None:
-        """Serializable plugins are included in serialization."""
-        manager = _create_plugin_manager()
-        plugin = SerializablePlugin(threshold=0.7, name="test")
-        manager.register(plugin)
+    def test_global_and_session_worker_names_survive_reconstruction(self) -> None:
+        first = SerializablePlugin(threshold=0.6, name="first")
+        second = SerializablePlugin(threshold=0.8, name="second")
+        first.call_count = 12
+        register_plugins(PluginRegistration("global-audit", first, placement="worker"))
+        manager = build_plugin_manager(
+            [PluginRegistration("session-audit", second, placement="worker")], EventRegistry()
+        )
 
-        config = serialize_plugin_manager(manager)
-
-        # Should have one entry with fully qualified class name as key
-        assert len(config) == 1
-        key = f"{SerializablePlugin.__module__}.{SerializablePlugin.__qualname__}"
-        assert key in config
-        assert config[key] == {"threshold": 0.7, "name": "test"}
-
-    def test_serialize_plugin_manager_skips_non_serializable(self) -> None:
-        """Non-serializable plugins are not included in serialization."""
-        manager = _create_plugin_manager()
-        manager.register(NonSerializablePlugin())
-        manager.register(SerializablePlugin(threshold=0.8, name="included"))
-
-        config = serialize_plugin_manager(manager)
-
-        # Only serializable plugin should be in config
-        assert len(config) == 1
-        key = f"{SerializablePlugin.__module__}.{SerializablePlugin.__qualname__}"
-        assert key in config
-        assert config[key] == {"threshold": 0.8, "name": "included"}
-
-    def test_deserialize_plugin_manager_empty(self) -> None:
-        """Deserializing empty config returns plugin manager with no plugins."""
-        manager = deserialize_plugin_manager({})
-        # Should have no user plugins (only hook specs are registered)
-        plugins = [
-            p
-            for p in manager.get_plugins()
-            if isinstance(p, (SerializablePlugin, AnotherSerializablePlugin))
+        assert manager.get_plugins() == set()
+        configs = serialize_plugin_manager(manager)
+        assert list(configs) == ["global-audit", "session-audit"]
+        restored = deserialize_plugin_manager(configs)
+        restored_first = restored.get_plugin("global-audit")
+        restored_second = restored.get_plugin("session-audit")
+        assert isinstance(restored_first, SerializablePlugin)
+        assert isinstance(restored_second, SerializablePlugin)
+        assert (restored_first.threshold, restored_first.name, restored_first.call_count) == (
+            0.6,
+            "first",
+            0,
+        )
+        assert (restored_second.threshold, restored_second.name, restored_second.call_count) == (
+            0.8,
+            "second",
+            0,
+        )
+        assert restored_first is not first
+        assert restored_second is not second
+        assert list(serialize_plugin_manager(build_plugin_manager([], EventRegistry()))) == [
+            "global-audit"
         ]
-        assert len(plugins) == 0
 
-    def test_deserialize_plugin_manager_with_valid_plugin(self) -> None:
-        """Valid plugin configs are deserialized correctly."""
-        # Serialize then deserialize
-        fqcn = f"{SerializablePlugin.__module__}.{SerializablePlugin.__qualname__}"
-        config = {fqcn: {"threshold": 0.95, "name": "deserialized"}}
+    def test_names_cannot_be_reused_across_placements(self) -> None:
+        register_plugins(PluginRegistration("audit", CounterPlugin()))
+        with pytest.raises(ValueError, match="Plugin name 'audit' is already registered"):
+            build_plugin_manager(
+                [PluginRegistration("audit", SerializablePlugin(), placement="worker")],
+                EventRegistry(),
+            )
 
-        manager = deserialize_plugin_manager(config)
+    def test_worker_plugin_requires_configuration_methods(self) -> None:
+        with pytest.raises(TypeError, match="Worker plugin 'audit' must implement"):
+            register_plugins(
+                PluginRegistration("audit", NonSerializablePlugin(), placement="worker")
+            )
 
-        # Find our plugin
-        plugins = [p for p in manager.get_plugins() if isinstance(p, SerializablePlugin)]
-        assert len(plugins) == 1
+    def test_local_worker_class_fails_before_pool_start(self) -> None:
+        class LocalPlugin(SerializablePlugin):
+            pass
 
-        plugin = plugins[0]
-        assert plugin.threshold == 0.95
-        assert plugin.name == "deserialized"
-        # Runtime state should be initialized fresh
-        assert plugin.call_count == 0
+        register_plugins(PluginRegistration("local", LocalPlugin(), placement="worker"))
+        with pytest.raises(TypeError, match="Worker plugin 'local' must have an importable class"):
+            serialize_plugin_manager(build_plugin_manager([], EventRegistry()))
 
-    def test_serialize_deserialize_roundtrip(self) -> None:
-        """Serialization followed by deserialization preserves plugin state."""
-        # Create original manager with plugin
-        original_manager = _create_plugin_manager()
-        original_plugin = SerializablePlugin(threshold=0.75, name="roundtrip")
-        original_plugin.call_count = 42  # Runtime state
-        original_manager.register(original_plugin)
+    def test_worker_configuration_must_be_serializable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plugin = SerializablePlugin()
+        monkeypatch.setattr(plugin, "to_config", lambda: {"callback": lambda: None})
+        register_plugins(PluginRegistration("audit", plugin, placement="worker"))
+        with pytest.raises(
+            TypeError, match="Could not serialize configuration for worker plugin 'audit'"
+        ):
+            serialize_plugin_manager(build_plugin_manager([], EventRegistry()))
 
-        # Serialize
-        config = serialize_plugin_manager(original_manager)
-
-        # Deserialize
-        new_manager = deserialize_plugin_manager(config)
-
-        # Find deserialized plugin
-        plugins = [p for p in new_manager.get_plugins() if isinstance(p, SerializablePlugin)]
-        assert len(plugins) == 1
-
-        new_plugin = plugins[0]
-        # Config values should be preserved
-        assert new_plugin.threshold == 0.75
-        assert new_plugin.name == "roundtrip"
-        # Runtime state should be reset
-        assert new_plugin.call_count == 0
-
-    def test_deserialize_with_invalid_class_path_logs_warning(self, caplog) -> None:
-        """Invalid class paths are logged and skipped."""
-        config = {"nonexistent.module.ClassName": {"value": 42}}
-
-        manager = deserialize_plugin_manager(config)
-
-        # Should log warning
-        assert "Could not resolve plugin class" in caplog.text
-        assert "nonexistent.module.ClassName" in caplog.text
-
-        # Should return manager without the plugin
-        plugins = [p for p in manager.get_plugins() if hasattr(p, "value")]
-        assert len(plugins) == 0
-
-    def test_deserialize_with_non_serializable_class_logs_warning(self, caplog) -> None:
-        """Classes without from_config are logged and skipped."""
-        # NonSerializablePlugin doesn't have to_config/from_config
-        fqcn = f"{NonSerializablePlugin.__module__}.{NonSerializablePlugin.__qualname__}"
-        config = {fqcn: {}}  # type: ignore
-
-        manager = deserialize_plugin_manager(config)
-
-        # Should log warning about not being serializable
-        assert "is not serializable" in caplog.text
-
-        # Should return manager without the plugin
-        plugins = [p for p in manager.get_plugins() if isinstance(p, NonSerializablePlugin)]
-        assert len(plugins) == 0
-
-    def test_serialize_multiple_plugins(self) -> None:
-        """Multiple serializable plugins are all serialized."""
-        manager = _create_plugin_manager()
-        manager.register(SerializablePlugin(threshold=0.6, name="plugin1"))
-        manager.register(AnotherSerializablePlugin(multiplier=5, enabled=False))
-
-        config = serialize_plugin_manager(manager)
-
-        assert len(config) == 2
-        key_a = f"{SerializablePlugin.__module__}.{SerializablePlugin.__qualname__}"
-        key_b = f"{AnotherSerializablePlugin.__module__}.{AnotherSerializablePlugin.__qualname__}"
-
-        assert key_a in config
-        assert key_b in config
-        assert config[key_a] == {"threshold": 0.6, "name": "plugin1"}
-        assert config[key_b] == {"multiplier": 5, "enabled": False}
-
-    def test_deserialize_multiple_plugins(self) -> None:
-        """Multiple plugins can be deserialized together."""
-        key_a = f"{SerializablePlugin.__module__}.{SerializablePlugin.__qualname__}"
-        key_b = f"{AnotherSerializablePlugin.__module__}.{AnotherSerializablePlugin.__qualname__}"
-
-        config = {
-            key_a: {"threshold": 0.3, "name": "multi1"},
-            key_b: {"multiplier": 10, "enabled": True},
-        }
-
-        manager = deserialize_plugin_manager(config)
-
-        # Find both plugins
-        plugin_a = [p for p in manager.get_plugins() if isinstance(p, SerializablePlugin)]
-        plugin_b = [p for p in manager.get_plugins() if isinstance(p, AnotherSerializablePlugin)]
-
-        assert len(plugin_a) == 1
-        assert len(plugin_b) == 1
-
-        assert plugin_a[0].threshold == 0.3
-        assert plugin_a[0].name == "multi1"
-        assert plugin_b[0].multiplier == 10
-        assert plugin_b[0].enabled is True
+    def test_unknown_worker_class_fails_with_registration_name(self) -> None:
+        with pytest.raises(TypeError, match="Could not import serializable worker plugin 'audit'"):
+            deserialize_plugin_manager(
+                {"audit": {"class_path": "nonexistent.module.ClassName", "config": {}}}
+            )
