@@ -1579,6 +1579,7 @@
 </ul>
 <p>Acceptance: an end-to-end workflow saves explicitly after both a computation and a cache hit. A failed catalog write reaches the caller. Runs using only tasks and backends have no hidden persistence or dataset queue. Existing output files are left in place.</p>
 <h3 id="4-events-plugin-placement-and-worker-logging">4. Events, plugin placement, and worker logging<a class="headerlink" href="#4-events-plugin-placement-and-worker-logging" title="Permanent link">&para;</a></h3>
+<p>Land coordinator event dispatch and draining first. Plugin placement, worker log forwarding, and catalog lifecycle callbacks can build on that dispatch contract in follow-up PRs.</p>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Extract the event interface and replace the shared queue processor with a single coordinator dispatch path. Define typed envelopes, serialization, overflow handling, and graceful draining.</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Define worker and coordinator plugin placement. Preserve registration identity when rebuilding a worker plugin.</li>
