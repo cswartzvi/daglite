@@ -22,6 +22,9 @@
         <loc>https://cswartzvi.github.io/daglite/user-guide/catalogs/</loc>
       </url>
       <url>
+        <loc>https://cswartzvi.github.io/daglite/user-guide/migrating-datasets/</loc>
+      </url>
+      <url>
         <loc>https://cswartzvi.github.io/daglite/user-guide/workflows/</loc>
       </url>
       <url>
@@ -64,13 +67,13 @@
         <loc>https://cswartzvi.github.io/daglite/api-reference/workflows/</loc>
       </url>
       <url>
+        <loc>https://cswartzvi.github.io/daglite/api-reference/composers/</loc>
+      </url>
+      <url>
         <loc>https://cswartzvi.github.io/daglite/api-reference/sessions/</loc>
       </url>
       <url>
         <loc>https://cswartzvi.github.io/daglite/api-reference/backend/</loc>
-      </url>
-      <url>
-        <loc>https://cswartzvi.github.io/daglite/api-reference/datasets/</loc>
       </url>
       <url>
         <loc>https://cswartzvi.github.io/daglite/api-reference/settings/</loc>

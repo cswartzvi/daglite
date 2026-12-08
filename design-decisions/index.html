@@ -660,6 +660,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../user-guide/migrating-datasets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating datasets to catalogs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../user-guide/workflows/" class="md-nav__link">
         
   
@@ -1223,7 +1251,7 @@
   
   
     <li class="md-nav__item">
-      <a href="../api-reference/futures.md" class="md-nav__link">
+      <a href="../api-reference/composers/" class="md-nav__link">
         
   
   
@@ -1287,34 +1315,6 @@
     
   
     Backends
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../api-reference/datasets/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Datasets
   
 
     
@@ -1509,7 +1509,7 @@
 <p>Share a bounded scheduler across the sync parallel APIs. Keep event-loop concurrency separate from process and thread submission. Start with inline, thread, and standard-library process backends. Evaluate Loky after the common contract works across platforms. A separate batch engine would be justified by measurable gains from batching or memmapping.</p>
 <h2 id="put-durable-writes-at-the-catalog-boundary">Put durable writes at the catalog boundary<a class="headerlink" href="#put-durable-writes-at-the-catalog-boundary" title="Permanent link">&para;</a></h2>
 <p>Start with typed catalogs that can read and write through ordinary paths and custom handlers. Define save and export behavior, including how errors report partial success. Targeted persistence and eviction can then build on a tested contract.</p>
-<p>Today's worker dataset queue can acknowledge a request before the writer fails. Task-associated saving also skips the write when the task returns from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.</p>
+<p>The eager beta's worker dataset queue could acknowledge a request before the writer failed. Task-associated saving also skipped the write when a task returned from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.</p>
 <h2 id="require-pydantic-for-users-of-the-catalog">Require Pydantic for users of the catalog<a class="headerlink" href="#require-pydantic-for-users-of-the-catalog" title="Permanent link">&para;</a></h2>
 <p>Pydantic is optional for Daglite and required for the catalog. <code>daglite[catalog]</code> installs supported Pydantic v2. A base install can run workflows, tasks, and parallel work without it. Importing the catalog with a missing or incompatible dependency fails with instructions to install the extra.</p>
 <p>Use Pydantic for annotation-based parsing and coercion, strict revalidation, and <code>Annotated</code> Pandera schemas. A single validation engine gives catalogs consistent behavior across environments. There is no runtime setting, discovery mechanism, or silent fallback. If a second engine becomes useful, make the choice explicit and define its behavior before introducing it.</p>
