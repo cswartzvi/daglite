@@ -8,9 +8,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "daglite"
-description = "Lightweight Python framework for building static DAGs with explicit bindings."
+description = "Lightweight Python toolkit for typed, eager workflows and data catalogs."
 dynamic = ["version"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 dependencies = [
     "cloudpickle>=3.0",
@@ -18,13 +18,17 @@ dependencies = [
     "fsspec>=2026.1.0",
     "pluggy>=1.6.0",
     "rich>=14.3.3",
-    "typing-extensions>=4.15.0", # For Python 3.10 compatibility
+    "typing-extensions>=4.15.0",
 ]
 
 [project.scripts]
 daglite = "daglite.cli.core:main"
 
-[project.optional-dependencies] # Add new extras here
+[project.optional-dependencies]
+catalog = ["pydantic>=2.12,<3"]
+pandera = ["pandera>=0.36,<1", "pydantic>=2.12,<3"]
+pandas = ["pandas>=2.2"]
+polars = ["polars>=1.39.3"]
 
 [dependency-groups]
 dev = [
@@ -42,7 +46,7 @@ test = [
     "pytest-mock",
     "pyrefly",
     "pyright>=1.1.407",
-    "ty",
+    "ty>=0.0.107",
 ]
 docs = [
     "mkdocstrings[python]>=0.29",

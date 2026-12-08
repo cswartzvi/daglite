@@ -1,15 +1,8 @@
 import subprocess
-import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
-
-# pyrefly has a known overload resolution bug with self-type narrowing when
-# targeting Python 3.10 stubs (works fine on 3.11+).
-_skip_pyrefly_310 = pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason="pyrefly overload resolution bug with Python 3.10 stubs",
-)
 
 
 @pytest.mark.slow
@@ -18,19 +11,22 @@ _skip_pyrefly_310 = pytest.mark.skipif(
     [
         ("pyright", None),
         ("mypy", None),
-        pytest.param("pyrefly", "check", marks=_skip_pyrefly_310),
+        ("pyrefly", "check"),
         ("ty", "check"),
     ],
 )
 def test_assert_types(checker: str, subcommand: str) -> None:
     """Tests results of the type checkers directly using `assert_type` calls."""
     # Common tests for all type checkers
-    common_file = (Path(__file__).parent / "assert_type_all.py").as_posix()
+    directory = Path(__file__).parent
+    files = [
+        (directory / name).as_posix() for name in ("assert_type_all.py", "pydantic_validate.py")
+    ]
+    if find_spec("polars") is not None:
+        files.append((directory / "pandera_validate.py").as_posix())
 
     # Checker-specific tests (if they exist)
-    checker_file = Path(__file__).parent / f"assert_type_{checker}.py"
-
-    files = [common_file]
+    checker_file = directory / f"assert_type_{checker}.py"
     if checker_file.exists():
         files.append(checker_file.as_posix())
 

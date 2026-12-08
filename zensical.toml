@@ -16,6 +16,7 @@ nav = [
   ]},
   {"User Guide" = [
     {"Tasks" = "user-guide/tasks.md"},
+    {"Catalogs" = "user-guide/catalogs.md"},
     {"Workflows" = "user-guide/workflows.md"},
     {"Composers" = "user-guide/composers.md"},
     {"Sessions" = "user-guide/sessions.md"},

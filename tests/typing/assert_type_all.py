@@ -64,33 +64,27 @@ async def test_async_task_awaited_return_types() -> None:
 def test_map_tasks_return_types() -> None:
     """Verify that `map_tasks` produces the correct return types."""
 
-    # NOTE: ty currently does not support type narrowing for `list` return types (return
-    # `list[Unknown]` instead of `list[int]`), therefore, we must use a ty-specific ignore.
-
     # unary tasks
-    assert_type(map_tasks(double, [1, 2, 3]), list[int])  # ty: ignore
-    assert_type(map_tasks(to_string, [1, 2, 3]), list[str])  # ty: ignore
-    assert_type(map_tasks(maybe_none, [1, 2, 3]), list[int | None])  # ty: ignore
+    assert_type(map_tasks(double, [1, 2, 3]), list[int])
+    assert_type(map_tasks(to_string, [1, 2, 3]), list[str])
+    assert_type(map_tasks(maybe_none, [1, 2, 3]), list[int | None])
 
     # binary tasks
-    assert_type(map_tasks(add, [1, 2, 3], [10, 20, 30]), list[int])  # ty: ignore
-    assert_type(map_tasks(named_add, [1, 2], [10, 20]), list[int])  # ty: ignore
+    assert_type(map_tasks(add, [1, 2, 3], [10, 20, 30]), list[int])
+    assert_type(map_tasks(named_add, [1, 2], [10, 20]), list[int])
 
 
 async def test_async_map_tasks_return_types() -> None:
     """Verify that `async_map_tasks` produces the correct return types."""
 
-    # NOTE: ty currently does not support type narrowing for `list` return types (return
-    # `list[Unknown]` instead of `list[int]`), therefore, we must use a ty-specific ignore.
-
     # unary tasks
-    assert_type(await gather_tasks(async_double, [1, 2, 3]), list[int])  # ty: ignore
-    assert_type(await gather_tasks(async_to_string, [1, 2, 3]), list[str])  # ty: ignore
-    assert_type(await gather_tasks(async_maybe_none, [1, 2, 3]), list[int | None])  # ty: ignore
+    assert_type(await gather_tasks(async_double, [1, 2, 3]), list[int])
+    assert_type(await gather_tasks(async_to_string, [1, 2, 3]), list[str])
+    assert_type(await gather_tasks(async_maybe_none, [1, 2, 3]), list[int | None])
 
     # binary tasks
-    assert_type(await gather_tasks(async_add, [1, 2, 3], [10, 20, 30]), list[int])  # ty: ignore
-    assert_type(await gather_tasks(async_named_add, [1, 2], [10, 20]), list[int])  # ty: ignore
+    assert_type(await gather_tasks(async_add, [1, 2, 3], [10, 20, 30]), list[int])
+    assert_type(await gather_tasks(async_named_add, [1, 2], [10, 20]), list[int])
 
 
 # region Streaming task assertions
