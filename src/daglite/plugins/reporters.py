@@ -2,12 +2,14 @@
 
 import abc
 import logging
-import threading
-from multiprocessing import Queue as MultiprocessingQueue
-from typing import Any, Callable, Hashable
+import pickle
+from queue import Full
+from typing import Any, Callable, Hashable, Protocol
+from uuid import UUID
 
 from typing_extensions import override
 
+from daglite._resolvers import resolve_task_metadata
 from daglite.plugins.events import PluginEvent
 
 logger = logging.getLogger(__name__)
@@ -33,29 +35,44 @@ class EventReporter(abc.ABC):
     @abc.abstractmethod
     def report(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
         """
-        Send event, with data, from worker to coordinator.
+        Publish a notification for asynchronous delivery to coordinator handlers.
 
         Args:
             event_type: Type of event; must be hashable.
-            event_data: Event data to send to coordinator.
+            event_data: Event data to send to coordinator. Treat values as read-only after
+                publication. Process workers require a pickle-serializable type and payload.
         """
         ...
+
+
+def _make_event(
+    event_type: Hashable, event_data: dict[str, Any], session_id: UUID | None
+) -> PluginEvent:
+    hash(event_type)
+    metadata = resolve_task_metadata()
+    return PluginEvent(
+        type=event_type,
+        data=dict(event_data),
+        session_id=session_id,
+        task_id=metadata.id if metadata is not None else None,
+    )
 
 
 class DirectEventReporter(EventReporter):
     """
     Direct function call reporter for Inline and threaded execution.
 
-    No serialization needed since everything runs in the same process. Events are dispatched
-    immediately via callback. Thread-safe for use in ThreadPoolExecutor.
+    No serialization is needed in the coordinator process. The session supplies a
+    thread-safe callback that enqueues events for the dispatcher.
 
     Args:
-        callback: Function to call with :class:`PluginEvent` when reporting an event.
+        callback: Function that enqueues an event.
+        session_id: Identifier for the originating session.
     """
 
-    def __init__(self, callback: Callable[[PluginEvent], None]):
+    def __init__(self, callback: Callable[[PluginEvent], None], *, session_id: UUID | None = None):
         self._callback = callback
-        self._lock = threading.Lock()
+        self._session_id = session_id
 
     @property
     @override
@@ -64,28 +81,33 @@ class DirectEventReporter(EventReporter):
 
     @override
     def report(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
-        event = PluginEvent(type=event_type, data=event_data)
         try:
-            with self._lock:
-                self._callback(event)
+            self._callback(_make_event(event_type, event_data, self._session_id))
+        except Full:
+            logger.warning("Dropping event %r because the coordinator queue is full", event_type)
         except Exception as e:
             logger.exception(f"Error reporting event {event_type}: {e}")
+
+
+class _ProcessQueue(Protocol):
+    def put_nowait(self, payload: bytes, /) -> None: ...
 
 
 class ProcessEventReporter(EventReporter):
     """
     Queue-based reporter for ProcessPoolBackend.
 
-    Uses multiprocessing.Queue for IPC. Background thread on coordinator consumes queue and
-    dispatches events.
+    The publisher serializes each event before sending it to the local queue server.
+    Both serialization errors and queue overflow are reported at the call site.
 
     Args:
-        queue: MultiprocessingQueue for sending events to coordinator
-
+        queue: Bounded queue for IPC with the coordinator.
+        session_id: Identifier for the originating session.
     """
 
-    def __init__(self, queue: MultiprocessingQueue):
+    def __init__(self, queue: _ProcessQueue, *, session_id: UUID | None = None):
         self._queue = queue
+        self._session_id = session_id
 
     @property
     @override
@@ -94,15 +116,13 @@ class ProcessEventReporter(EventReporter):
 
     @override
     def report(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
-        event = PluginEvent(type=event_type, data=event_data)
         try:
-            self._queue.put(event)
+            event = _make_event(event_type, event_data, self._session_id)
+            self._queue.put_nowait(pickle.dumps(event, protocol=pickle.HIGHEST_PROTOCOL))
+        except Full:
+            logger.warning("Dropping event %r because the worker queue is full", event_type)
         except Exception as e:
             logger.exception(f"Error reporting event {event_type}: {e}")
-
-    def close(self) -> None:
-        """Close the underlying queue."""
-        self._queue.close()
 
 
 class RemoteEventReporter(EventReporter):  # pragma: no cover

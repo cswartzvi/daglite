@@ -10,12 +10,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from typing_extensions import override
 
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite.backends.base import Backend
+from daglite.plugins.events import EVENT_QUEUE_SIZE
 
 
 class InlineBackend(Backend):
@@ -125,8 +127,10 @@ class ProcessBackend(Backend):
         assert self._session is not None
 
         with ExitStack() as cleanup:
-            event_queue = self._mp_context.Queue()
-            cleanup.callback(event_queue.close)
+            # A queue server acknowledges accepted events without a worker feeder thread.
+            # A worker exit can then lose its own in-flight event without corrupting the queue.
+            queue_manager = cleanup.enter_context(self._mp_context.Manager())
+            event_queue = queue_manager.Queue(maxsize=EVENT_QUEUE_SIZE)
 
             event_processor = self._session.event_processor
             if event_processor is not None:  # pragma: no branch
@@ -136,6 +140,7 @@ class ProcessBackend(Backend):
             payload = _ProcessPayload(
                 context_data=context.to_dict(),
                 event_queue=event_queue,
+                session_id=self._session.session_id,
             )
 
             self._executor = ProcessPoolExecutor(
@@ -155,10 +160,7 @@ class ProcessBackend(Backend):
 
     @override
     def _stop(self) -> None:
-        with self._queue_cleanup, ExitStack() as drain:
-            if self._session is not None:  # pragma: no branch
-                if self._session.event_processor is not None:  # pragma: no branch
-                    drain.callback(self._session.event_processor.flush)
+        with self._queue_cleanup:
             self._executor.shutdown(wait=True)
 
     @override
@@ -180,6 +182,7 @@ class _ProcessPayload:
 
     context_data: dict[str, Any]
     event_queue: Any
+    session_id: UUID
 
 
 @dataclass(frozen=True)
@@ -210,7 +213,7 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     """
     from daglite.plugins.reporters import ProcessEventReporter
 
-    event_reporter = ProcessEventReporter(payload.event_queue)
+    event_reporter = ProcessEventReporter(payload.event_queue, session_id=payload.session_id)
 
     ctx = BackendContext.from_dict(
         payload.context_data,

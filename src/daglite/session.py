@@ -37,6 +37,7 @@ from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from functools import partial
 from typing import Any
+from uuid import uuid4
 
 from pluggy import PluginManager
 
@@ -136,13 +137,15 @@ def _build_context(
     backend = backend if backend is not None else settings.backend
 
     plugin_manager, event_processor = _setup_plugins(plugins or [])
-    event_reporter = DirectEventReporter(callback=event_processor.dispatch)
+    session_id = uuid4()
+    event_reporter = DirectEventReporter(callback=event_processor.dispatch, session_id=session_id)
 
     cache_store = _resolve_cache_store(cache_store, settings)
 
     context = SessionContext(
         plugin_manager=plugin_manager,
         event_reporter=event_reporter,
+        session_id=session_id,
         backend=backend,
         cache_store=cache_store,
         settings=settings,
@@ -192,37 +195,41 @@ def _processors_context(ctx: SessionContext) -> Iterator[None]:
 
     mgr = BackendManager(session=ctx, settings=ctx.settings)
     token = mgr.activate()
+    started_at: float | None = None
+    body_failed = False
     try:
-        if ctx.event_processor is not None:  # pragma: no branch
-            ctx.event_processor.start()
-        t0 = time.perf_counter()
-        ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
-        body_failed = False
         try:
+            if ctx.event_processor is not None:  # pragma: no branch
+                ctx.event_processor.start()
+            t0 = time.perf_counter()
+            ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
+            started_at = t0
             yield
         except BaseException:
             body_failed = True
             raise
         finally:
-            duration = time.perf_counter() - t0
-            try:
-                ctx.plugin_manager.hook.after_session_end(
-                    session_id=ctx.session_id, duration=duration
-                )
-            except Exception:
-                if not body_failed:
-                    raise
-                logger.exception("Session end hook failed while handling a session error")
+            _stop_processors(ctx, mgr)
+            if started_at is not None:
+                duration = time.perf_counter() - started_at
+                try:
+                    ctx.plugin_manager.hook.after_session_end(
+                        session_id=ctx.session_id, duration=duration
+                    )
+                except Exception:
+                    if not body_failed:
+                        raise
+                    logger.exception("Session end hook failed while handling a session error")
     finally:
-        _stop_processors(ctx, mgr, token)
+        _stop_resource("backend manager", partial(mgr.deactivate, token))
 
 
-def _stop_processors(ctx: SessionContext, mgr: Any, token: Any) -> None:
+def _stop_processors(ctx: SessionContext, mgr: Any) -> None:
     """Stop backends before the event processor that receives their events."""
     with ExitStack() as cleanup:
         if ctx.event_processor is not None:  # pragma: no branch
             cleanup.callback(_stop_resource, "event processor", ctx.event_processor.stop)
-        cleanup.callback(_stop_resource, "backend manager", partial(mgr.deactivate, token))
+        cleanup.callback(_stop_resource, "backend manager", mgr.close)
 
 
 def _stop_resource(name: str, stop: Callable[[], None]) -> None:

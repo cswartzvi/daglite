@@ -191,13 +191,14 @@ class TestBackendManager:
                 assert leaving_session.wait(timeout=5)
                 with pytest.raises(FutureTimeout):
                     running.result(timeout=0.25)
-                assert ctx.event_processor._running
+                assert ctx.event_processor._thread is not None
+                assert ctx.event_processor._thread.is_alive()
             finally:
                 exit_session.set()
                 finish_shutdown.set()
             stopping.result(timeout=5)
             running.result(timeout=5)
-            assert not ctx.event_processor._running
+            assert ctx.event_processor._thread is None
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:

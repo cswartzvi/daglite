@@ -1,59 +1,106 @@
-"""Unit tests for EventProcessor (subclass-specific behaviour only).
-
-Base class lifecycle tests live in tests/test_processors.py.
-"""
+"""Tests for serialized coordinator dispatch and notification draining."""
 
 from __future__ import annotations
 
-import time
+import pickle
+from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from typing import Any
+from threading import Event
+from threading import get_ident
+
+import pytest
 
 from daglite.plugins.events import EventProcessor
 from daglite.plugins.events import EventRegistry
 from daglite.plugins.events import PluginEvent
+from daglite.plugins.reporters import DirectEventReporter
 
 
 class TestEventProcessor:
-    def test_direct_dispatch(self) -> None:
-        """Events can be dispatched directly without background processing."""
-        events_received: list[tuple[Any, Any]] = []
-
-        def handler(event_type, event_data):
-            events_received.append((event_type, event_data))
-
+    def test_local_and_worker_notifications_share_one_consumer(self) -> None:
+        received: list[tuple[str, int]] = []
         registry = EventRegistry()
-        registry.register("test_event", handler)
-
+        registry.register("event", lambda _, data: received.append((data["value"], get_ident())))
         processor = EventProcessor(registry)
-        processor.dispatch(PluginEvent(type="test_event", data={"data": "direct"}))
-
-        assert len(events_received) == 1
-        assert events_received[0][1]["data"] == "direct"
-
-    def test_background_processing_from_queue(self) -> None:
-        """Background processor consumes events from queue sources."""
-        events_received: list[tuple[Any, Any]] = []
-
-        def handler(event_type, event_data):
-            events_received.append((event_type, event_data))
-
-        registry = EventRegistry()
-        registry.register("test_event", handler)
-
-        processor = EventProcessor(registry)
-        queue: Queue[Any] = Queue()
-        processor.add_source(queue)
+        worker: Queue[bytes] = Queue()
+        producer = get_ident()
 
         processor.start()
+        try:
+            source = processor.add_source(worker)
+            for item in ("local-one", "local-two"):
+                processor.dispatch(PluginEvent(type="event", data={"value": item}))
+            for item in ("worker-one", "worker-two"):
+                worker.put(pickle.dumps(PluginEvent(type="event", data={"value": item})))
+            processor.remove_source(source)
+        finally:
+            processor.stop()
 
-        queue.put(PluginEvent(type="test_event", data={"data": "event1"}))
-        queue.put(PluginEvent(type="test_event", data={"data": "event2"}))
+        threads = {thread for _, thread in received}
+        assert len(threads) == 1
+        assert producer not in threads
+        assert [value for value, _ in received if value.startswith("local")] == [
+            "local-one",
+            "local-two",
+        ]
+        assert [value for value, _ in received if value.startswith("worker")] == [
+            "worker-one",
+            "worker-two",
+        ]
 
-        time.sleep(0.1)
+    def test_overflow_drops_new_events_and_waits_for_accepted_handlers(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        entered, release = Event(), Event()
+        handled: list[int] = []
 
-        processor.stop()
+        def handle(_, data) -> None:
+            if data["value"] == 0:
+                entered.set()
+                assert release.wait(timeout=5)
+            handled.append(data["value"])
 
-        assert len(events_received) == 2
-        assert events_received[0][1]["data"] == "event1"
-        assert events_received[1][1]["data"] == "event2"
+        registry = EventRegistry()
+        registry.register("event", handle)
+        processor = EventProcessor(registry, max_pending=2)
+        reporter = DirectEventReporter(processor.dispatch)
+        processor.start()
+
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            try:
+                reporter.report("event", {"value": 0})
+                assert entered.wait(timeout=5)
+                for value in range(1, 20):
+                    reporter.report("event", {"value": value})
+
+                stopped = callers.submit(processor.stop)
+                with pytest.raises(TimeoutError):
+                    stopped.result(timeout=0.05)
+                assert handled == []
+            finally:
+                release.set()
+                processor.stop()
+
+        assert handled == [0, 1, 2]
+        assert "coordinator queue is full" in caplog.text
+
+    def test_invalid_worker_event_does_not_interrupt_dispatch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        received: list[int] = []
+        registry = EventRegistry()
+        registry.register("event", lambda _, data: received.append(data["value"]))
+        processor = EventProcessor(registry)
+        worker: Queue[bytes] = Queue()
+        processor.start()
+        try:
+            source = processor.add_source(worker)
+            worker.put(b"invalid")
+            worker.put(pickle.dumps(PluginEvent(type="event", schema_version=2)))
+            worker.put(pickle.dumps(PluginEvent(type="event", data={"value": 1})))
+            processor.remove_source(source)
+        finally:
+            processor.stop()
+        assert received == [1]
+        assert "Could not decode a plugin event" in caplog.text
+        assert "invalid plugin event envelope" in caplog.text

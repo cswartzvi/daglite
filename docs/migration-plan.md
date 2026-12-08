@@ -34,6 +34,8 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 
 ### 4. Events, plugin placement, and worker logging
 
+Land coordinator event dispatch and draining first. Plugin placement, worker log forwarding, and catalog lifecycle callbacks can build on that dispatch contract in follow-up PRs.
+
 - [ ] Extract the event interface and replace the shared queue processor with a single coordinator dispatch path. Define typed envelopes, serialization, overflow handling, and graceful draining.
 - [ ] Define worker and coordinator plugin placement. Preserve registration identity when rebuilding a worker plugin.
 - [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
