@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-import time
 from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Coroutine
@@ -13,13 +11,7 @@ from collections.abc import Iterator
 from typing import Any, TypeVar, overload
 
 from daglite._context import SubmitContext
-from daglite._resolvers import resolve_dataset_reporter
-from daglite._resolvers import resolve_dataset_store
-from daglite._resolvers import resolve_hook
 from daglite._resolvers import resolve_task_metadata
-from daglite.datasets.store import DatasetStore
-
-logger = logging.getLogger(__name__)
 
 R = TypeVar("R")
 
@@ -138,132 +130,6 @@ async def gather_tasks(
 
     futures = [_async_indexed_call(task, i, args) for i, args in enumerate(items)]
     return list(await asyncio.gather(*futures))
-
-
-@overload
-def load_dataset(
-    key: str,
-    return_type: type[R],
-    *,
-    format: str | None = None,
-    store: DatasetStore | str | None = None,
-    options: dict[str, Any] | None = None,
-) -> R: ...
-
-
-@overload
-def load_dataset(
-    key: str,
-    *,
-    format: str | None = None,
-    store: DatasetStore | str | None = None,
-    options: dict[str, Any] | None = None,
-) -> Any: ...
-
-
-def load_dataset(
-    key: str,
-    return_type: type[R] | None = None,
-    *,
-    format: str | None = None,
-    store: DatasetStore | str | None = None,
-    options: dict[str, Any] | None = None,
-) -> R | Any:
-    """
-    Load a dataset from the active (or explicitly provided) dataset store.
-
-    Args:
-        key: Storage key/path.  May contain ``{param}`` placeholders that are resolved from the
-            current task's bound arguments.
-        return_type: Expected Python type for deserialization dispatch.
-        format: Serialization format hint (e.g. ``"pickle"``).
-        store: Explicit ``DatasetStore`` or string path.  When ``None``, the
-            store is resolved from the context chain.
-        options: Additional options forwarded to the Dataset constructor.
-
-    Returns:
-        The deserialized Python object.
-    """
-    resolved_store = resolve_dataset_store(store)
-
-    hook = resolve_hook()
-    metadata = resolve_task_metadata()
-
-    hook_kw = {
-        "key": key,
-        "return_type": return_type,
-        "format": format,
-        "options": options,
-        "metadata": metadata,
-    }
-
-    hook.before_dataset_load(**hook_kw)
-
-    t0 = time.perf_counter()
-    result = resolved_store.load(key, return_type=return_type, format=format, options=options)
-    duration = time.perf_counter() - t0
-
-    hook.after_dataset_load(**hook_kw, result=result, duration=duration)
-
-    return result
-
-
-def save_dataset(
-    key: str,
-    value: Any,
-    *,
-    format: str | None = None,
-    store: DatasetStore | str | None = None,
-    options: dict[str, Any] | None = None,
-) -> str:
-    """
-    Save a value to the active (or explicitly provided) dataset store.
-
-    When a ``DatasetReporter`` is available (inside a session), the save is routed through
-    the reporter so that process/remote backends push the write back to the coordinator.
-
-    The store is resolved from the context chain: explicit argument -> task context
-    -> session context -> global settings.
-
-    Args:
-        key: Storage key/path.  May contain ``{param}`` placeholders resolved from the current
-            task's bound arguments.
-        value: The Python object to serialize and persist.
-        format: Serialization format hint (e.g. ``"pickle"``).
-        store: Explicit ``DatasetStore`` or string path.  When ``None``, the
-            store is resolved from the context chain.
-        options: Additional options forwarded to the Dataset constructor.
-
-    Returns:
-        The actual path where data was stored.
-    """
-    resolved_store = resolve_dataset_store(store)
-
-    metadata = resolve_task_metadata()
-    reporter = resolve_dataset_reporter()
-
-    # Route through the reporter when available (handles coordination + hooks).
-    if reporter is not None:
-        reporter.save(key, value, resolved_store, format=format, options=options, metadata=metadata)
-        return key
-
-    # No reporter (bare call outside session) — save directly with hook dispatch.
-    hook = resolve_hook()
-    hook_kw: dict[str, Any] = {
-        "key": key,
-        "value": value,
-        "format": format,
-        "options": options,
-        "metadata": metadata,
-    }
-
-    hook.before_dataset_save(**hook_kw)
-
-    path = resolved_store.save(key, value, format=format, options=options)
-
-    hook.after_dataset_save(**hook_kw)
-
-    return path
 
 
 # region Internals

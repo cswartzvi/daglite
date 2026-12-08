@@ -16,8 +16,6 @@ from typing_extensions import Self, override
 
 if TYPE_CHECKING:
     from daglite.cache.store import CacheStore
-    from daglite.datasets.reporters import DatasetReporter
-    from daglite.datasets.store import DatasetStore
     from daglite.plugins.events import EventProcessor
     from daglite.plugins.manager import PluginManager
     from daglite.plugins.reporters import EventReporter
@@ -25,8 +23,6 @@ if TYPE_CHECKING:
     from daglite.tasks import TaskMetadata
 else:
     CacheStore = Any
-    DatasetReporter = Any
-    DatasetStore = Any
     PluginManager = Any
     EventProcessor = Any
     EventReporter = Any
@@ -105,20 +101,11 @@ class SessionContext(BaseContext):
     cache_store: CacheStore | None = None
     """Default cache store to use for tasks, or `None` when inheriting from settings."""
 
-    dataset_store: DatasetStore | None = None
-    """Default dataset store to use fo tasks, or `None` when inheriting from settings."""
-
-    dataset_reporter: DatasetReporter | None = None
-    """A reporter for routing dataset saves to the coordinator."""
-
     settings: DagliteSettings = field(default_factory=lambda: DagliteSettings())
     """Settings snapshot for the session."""
 
     event_processor: EventProcessor | None = None
     """Processor for handling events; set to `None` on backend workers."""
-
-    dataset_processor: Any | None = None
-    """Processor for handling dataset save requests; set to `None` on backend workers."""
 
     timestamp: float = field(default_factory=time.time)
     """Unix timestamp when the context was created."""
@@ -135,9 +122,6 @@ class TaskContext(BaseContext):
 
     cache_store: CacheStore | None = None
     """A cache store override for this task, or `None` to inherit from the session."""
-
-    dataset_store: DatasetStore | None = None
-    """A dataset store override for this task, or `None` to inherit from the session."""
 
     timestamp: float = field(default_factory=time.time)
     """Unix timestamp when the context was created."""
@@ -177,12 +161,6 @@ class BackendContext(SerializableContext):
     cache_store: CacheStore | None = None
     """A cache store override for this task, or `None` to inherit from the session."""
 
-    dataset_store: DatasetStore | None = None
-    """A dataset store override for this task, or `None` to inherit from the session."""
-
-    dataset_reporter: DatasetReporter | None = None
-    """A reporter for saving datasets, or `None` outside a session."""
-
     @classmethod
     def from_session(cls, backend: str | None = None) -> Self:
         """Creates a `BackendContext` from the active session context."""
@@ -190,8 +168,6 @@ class BackendContext(SerializableContext):
         return cls(
             backend=backend,
             cache_store=session.cache_store if session else None,
-            dataset_store=session.dataset_store if session else None,
-            dataset_reporter=session.dataset_reporter if session else None,
             event_reporter=session.event_reporter if session else None,
             plugin_manager=session.plugin_manager if session else None,
         )
@@ -214,19 +190,16 @@ class BackendContext(SerializableContext):
 
         data = super().to_dict()
 
-        # Reporters depend on execution context and are never serialized.
+        # The event reporter depends on the execution context.
         data.pop("event_reporter", None)
-        data.pop("dataset_reporter", None)
 
         # Dehydrate the plugin manager to a serialized representation.
         if self.plugin_manager is not None:
             data["plugin_manager"] = serialize_plugin_manager(self.plugin_manager)
 
-        # Dehydrate stores to path strings (JSON-safe, works for local and remote via fsspec).
+        # Serialize the cache store as a path string.
         if self.cache_store is not None:
             data["cache_store"] = _store_path(self.cache_store)
-        if self.dataset_store is not None:
-            data["dataset_store"] = _store_path(self.dataset_store)
 
         return data
 
@@ -237,25 +210,20 @@ class BackendContext(SerializableContext):
         data: dict[str, Any],
         *,
         event_reporter: EventReporter | None = None,
-        dataset_reporter: DatasetReporter | None = None,
         **kwargs: Any,
     ) -> Self:
         from daglite.cache.store import CacheStore as _CacheStore
-        from daglite.datasets.store import DatasetStore as _DatasetStore
         from daglite.plugins.manager import deserialize_plugin_manager
 
-        # Reporters depend on execution context and must be provided explicitly.
+        # The worker supplies its own event reporter.
         data["event_reporter"] = event_reporter
-        data["dataset_reporter"] = dataset_reporter
 
         # Rehydrate the plugin manager from serialized representation.
         if "plugin_manager" in data and isinstance(data["plugin_manager"], dict):
             data["plugin_manager"] = deserialize_plugin_manager(data["plugin_manager"])
 
-        # Rehydrate stores from path strings.
+        # Rehydrate the cache store from its path.
         if isinstance(data.get("cache_store"), str):
             data["cache_store"] = _CacheStore(data["cache_store"])
-        if isinstance(data.get("dataset_store"), str):
-            data["dataset_store"] = _DatasetStore(data["dataset_store"])
 
         return super().from_dict(data)

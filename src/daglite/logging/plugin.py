@@ -331,62 +331,6 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin, SerializablePlugin):
             extra=build_task_extra(metadata.id, metadata.name),
         )
 
-    @hook_impl
-    def before_dataset_save(
-        self,
-        key: str,
-        value: Any,
-        format: str | None,
-        options: dict[str, Any] | None,
-        metadata: TaskMetadata | None = None,
-    ) -> None:
-        suffix = f" (format={format})" if format else ""
-        extra = build_task_extra(metadata.id, metadata.name) if metadata else {}
-        self._logger.debug(f"Saving dataset to '{key}'{suffix}", extra=extra)
-
-    @hook_impl
-    def after_dataset_save(
-        self,
-        key: str,
-        value: Any,
-        format: str | None,
-        options: dict[str, Any] | None,
-        metadata: TaskMetadata | None = None,
-    ) -> None:
-        suffix = f" (format={format})" if format else ""
-        extra = build_task_extra(metadata.id, metadata.name) if metadata else {}
-        self._logger.info(f"Saved dataset to '{key}'{suffix}", extra=extra)
-
-    @hook_impl
-    def before_dataset_load(
-        self,
-        key: str,
-        return_type: type | None,
-        format: str | None,
-        options: dict[str, Any] | None,
-        metadata: TaskMetadata | None = None,
-    ) -> None:
-        suffix = f" (format={format})" if format else ""
-        extra = build_task_extra(metadata.id, metadata.name) if metadata else {}
-        self._logger.debug(f"Loading dataset from '{key}'{suffix}", extra=extra)
-
-    @hook_impl
-    def after_dataset_load(
-        self,
-        key: str,
-        return_type: type | None,
-        format: str | None,
-        options: dict[str, Any] | None,
-        result: Any,
-        duration: float,
-        metadata: TaskMetadata | None = None,
-    ) -> None:
-        suffix = f" (format={format})" if format else ""
-        extra = build_task_extra(metadata.id, metadata.name) if metadata else {}
-        self._logger.info(
-            f"Loaded dataset from '{key}'{suffix} in {format_duration(duration)}", extra=extra
-        )
-
     # region Event handlers
 
     def _handle_node_start(self, event_type: Hashable, event_data: dict[str, Any]) -> None:

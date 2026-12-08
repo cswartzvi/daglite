@@ -5,7 +5,7 @@ This module provides canonical `@task`-decorated functions used across unit, int
 type-assertion tests.  Tasks here must be **pure** (no mutable state) so they are safe to share
 between test files without isolation concerns.
 
-Tasks that require specific decorator parameters (`cache=True`, `retries=3`, `dataset=...`, etc.)
+Tasks that require specific decorator parameters (`cache=True`, `retries=3`, etc.)
 should be defined inline in the test that exercises them.
 """
 

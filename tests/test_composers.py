@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from uuid import UUID
 
 import pytest
 
-from daglite import load_dataset
-from daglite import save_dataset
 from daglite._context import TaskContext
 from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
-from daglite.datasets.store import DatasetStore
 from daglite.exceptions import TaskError
 from daglite.session import async_session
 from daglite.session import session
@@ -338,62 +334,3 @@ class TestGatherStreamingTasks:
                 return await gather_tasks(async_count_up, [2, 4])
 
         assert asyncio.run(_run()) == [[0, 1], [0, 1, 2, 3]]
-
-
-# region Load & save dataset
-
-
-class TestLoadSaveDatasetAPI:
-    """Test the top-level ``load_dataset`` / ``save_dataset`` functions."""
-
-    def test_save_and_load_explicit_store(self, tmp_path: Path) -> None:
-        store = DatasetStore(str(tmp_path))
-        path = save_dataset("data.pkl", {"key": "value"}, store=store)
-        assert path is not None
-        result = load_dataset("data.pkl", dict, store=store)
-        assert result == {"key": "value"}
-
-    def test_save_and_load_string_store(self, tmp_path: Path) -> None:
-        store_path = str(tmp_path)
-        save_dataset("nums.pkl", [1, 2, 3], store=store_path)
-        result = load_dataset("nums.pkl", list, store=store_path)
-        assert result == [1, 2, 3]
-
-    def test_load_from_session_context(self, tmp_path: Path) -> None:
-        store = DatasetStore(str(tmp_path))
-        store.save("pre.pkl", "already_there")
-
-        with session(dataset_store=store):
-            result = load_dataset("pre.pkl", str)
-
-        assert result == "already_there"
-
-    def test_save_from_session_context(self, tmp_path: Path) -> None:
-        store = DatasetStore(str(tmp_path))
-
-        with session(dataset_store=store):
-            save_dataset("ctx.pkl", 42)
-
-        assert store.load("ctx.pkl", int) == 42
-
-    def test_load_no_store_falls_back_to_settings(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """When no explicit store is given, _get_store falls back to settings default."""
-        store = DatasetStore(str(tmp_path))
-        store.save("fallback.pkl", "found_it")
-        monkeypatch.setenv("DAGLITE_DATASET_STORE", str(tmp_path))
-
-        result = load_dataset("fallback.pkl", str, store=store)
-        assert result == "found_it"
-
-    def test_save_no_store_falls_back_to_settings(self, tmp_path: Path) -> None:
-        """When no explicit store is given outside a session, falls back to settings."""
-        store = DatasetStore(str(tmp_path))
-        save_dataset("fb.pkl", "data", store=store)
-        assert load_dataset("fb.pkl", str, store=store) == "data"
-
-    def test_save_load_text_format(self, tmp_path: Path) -> None:
-        store = DatasetStore(str(tmp_path))
-        save_dataset("note.txt", "some text", store=store)
-        assert load_dataset("note.txt", str, store=store) == "some text"

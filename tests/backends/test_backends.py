@@ -72,7 +72,7 @@ class TestProcessSubmitHelpers:
         assert result == 9
         assert SubmitContext._get() is None
 
-    def test_failed_process_start_releases_registered_queues(
+    def test_failed_process_start_releases_registered_event_queue(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         queues: list[TrackedQueue] = []
@@ -99,11 +99,9 @@ class TestProcessSubmitHelpers:
         with session() as ctx:
             mgr = BackendManager.get_active()
             assert ctx.event_processor is not None
-            assert ctx.dataset_processor is not None
             with pytest.raises(ValueError, match="cannot serialize worker configuration"):
                 mgr.get("process")
 
-            assert len(queues) == 2
+            assert len(queues) == 1
             assert all(q.closed for q in queues)
             assert not ctx.event_processor._sources
-            assert not ctx.dataset_processor._sources

@@ -13,5 +13,3 @@ Overview of the daglite public API.
         - async_session
         - gather_tasks
         - map_tasks
-        - load_dataset
-        - save_dataset

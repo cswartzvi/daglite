@@ -138,42 +138,6 @@ class TestResolveName:
         assert indexed._resolve_name({"x": 1}, map_index=7) == "item_7"
 
 
-class TestResolveDatasetKey:
-    """``_resolve_dataset_key`` resolves placeholders correctly."""
-
-    def test_no_dataset_returns_none(self) -> None:
-        assert add._resolve_dataset_key({"x": 1, "y": 2}) is None
-
-    def test_static_key(self) -> None:
-        @task(dataset="output.pkl")
-        def save_result(value: int) -> int:
-            return value
-
-        assert save_result._resolve_dataset_key({"value": 42}) == "output.pkl"
-
-    def test_param_placeholder(self) -> None:
-        @task(dataset="results/{name}.pkl")
-        def save_named(name: str, value: int) -> int:
-            return value
-
-        assert save_named._resolve_dataset_key({"name": "foo", "value": 1}) == "results/foo.pkl"
-
-    def test_map_index_placeholder(self) -> None:
-        @task(dataset="mapped_{map_index}.pkl")
-        def save_mapped(x: int) -> int:
-            return x * 2
-
-        assert save_mapped._resolve_dataset_key({"x": 5}, map_index=2) == "mapped_2.pkl"
-
-    def test_param_and_map_index(self) -> None:
-        @task(dataset="mapped_{x}_{map_index}.pkl")
-        def save_mapped_with_param(x: int) -> int:
-            return x * 3
-
-        key = save_mapped_with_param._resolve_dataset_key({"x": 7}, map_index=3)
-        assert key == "mapped_7_3.pkl"
-
-
 class TestBindArgs:
     """``_bind_args`` returns kwargs dict when ``signature.bind`` fails."""
 
@@ -208,13 +172,6 @@ class TestDecoratorEdgeCases:
         with pytest.raises(ValueError, match="references"):
 
             @task(name="step_{missing}")
-            def fn(x: int) -> int:
-                return x
-
-    def test_dataset_template_unknown_placeholder_rejected(self) -> None:
-        with pytest.raises(ValueError, match="references"):
-
-            @task(dataset="output_{missing}.pkl")
             def fn(x: int) -> int:
                 return x
 
