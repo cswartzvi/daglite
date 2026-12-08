@@ -27,16 +27,19 @@ Three tiers of usage::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
+from contextvars import copy_context
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pluggy import PluginManager
@@ -46,6 +49,9 @@ from daglite.cache.store import CacheStore
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.events import EventProcessor
 from daglite.settings import DagliteSettings
+
+if TYPE_CHECKING:
+    from daglite.backends.manager import BackendManager
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +86,12 @@ def session(
         plugins=plugins,
         settings=settings,
     )
-    with ctx:
-        with _processors_context(ctx):
+    with ctx, _active_backend_manager(ctx) as mgr, ExitStack() as reporting:
+        try:
+            reporting.enter_context(_session_reporting(ctx))
             yield ctx
+        finally:
+            _stop_processors(ctx, mgr)
 
 
 @asynccontextmanager
@@ -112,9 +121,12 @@ async def async_session(
         plugins=plugins,
         settings=settings,
     )
-    with ctx:
-        with _processors_context(ctx):
+    with ctx, _active_backend_manager(ctx) as mgr, ExitStack() as reporting:
+        try:
+            reporting.enter_context(_session_reporting(ctx))
             yield ctx
+        finally:
+            await _stop_processors_async(ctx, mgr)
 
 
 # region Internals
@@ -189,47 +201,66 @@ def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> Cache
 
 
 @contextmanager
-def _processors_context(ctx: SessionContext) -> Iterator[None]:
-    """Context manager that starts and stops the event processor and backend manager."""
+def _active_backend_manager(ctx: SessionContext) -> Iterator[BackendManager]:
+    """Keep the session manager active through final reporting."""
     from daglite.backends.manager import BackendManager
 
     mgr = BackendManager(session=ctx, settings=ctx.settings)
     token = mgr.activate()
-    started_at: float | None = None
-    body_failed = False
     try:
-        try:
-            if ctx.event_processor is not None:  # pragma: no branch
-                ctx.event_processor.start()
-            t0 = time.perf_counter()
-            ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
-            started_at = t0
-            yield
-        except BaseException:
-            body_failed = True
-            raise
-        finally:
-            _stop_processors(ctx, mgr)
-            if started_at is not None:
-                duration = time.perf_counter() - started_at
-                try:
-                    ctx.plugin_manager.hook.after_session_end(
-                        session_id=ctx.session_id, duration=duration
-                    )
-                except Exception:
-                    if not body_failed:
-                        raise
-                    logger.exception("Session end hook failed while handling a session error")
+        yield mgr
     finally:
         _stop_resource("backend manager", partial(mgr.deactivate, token))
 
 
-def _stop_processors(ctx: SessionContext, mgr: Any) -> None:
+@contextmanager
+def _session_reporting(ctx: SessionContext) -> Iterator[None]:
+    """Pair the session hooks with event processing active at startup."""
+    if ctx.event_processor is not None:  # pragma: no branch
+        ctx.event_processor.start()
+    started_at = time.perf_counter()
+    ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
+    body_failed = False
+    try:
+        yield
+    except BaseException:
+        body_failed = True
+        raise
+    finally:
+        duration = time.perf_counter() - started_at
+        try:
+            ctx.plugin_manager.hook.after_session_end(session_id=ctx.session_id, duration=duration)
+        except Exception:
+            if not body_failed:
+                raise
+            logger.exception("Session end hook failed while handling a session error")
+
+
+def _stop_processors(ctx: SessionContext, mgr: BackendManager) -> None:
     """Stop backends before the event processor that receives their events."""
     with ExitStack() as cleanup:
         if ctx.event_processor is not None:  # pragma: no branch
             cleanup.callback(_stop_resource, "event processor", ctx.event_processor.stop)
         cleanup.callback(_stop_resource, "backend manager", mgr.close)
+
+
+async def _stop_processors_async(ctx: SessionContext, mgr: BackendManager) -> None:
+    """Allow handlers to use the session loop and its default executor during cleanup."""
+    loop = asyncio.get_running_loop()
+    stop = partial(_stop_processors, ctx, mgr)
+    cancelled: asyncio.CancelledError | None = None
+    # Work scheduled by an event handler can need the loop's default executor.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="DagliteShutdown") as executor:
+        cleanup = loop.run_in_executor(executor, copy_context().run, stop)
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        cleanup.result()
+
+    if cancelled is not None:
+        raise cancelled
 
 
 def _stop_resource(name: str, stop: Callable[[], None]) -> None:

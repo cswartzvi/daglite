@@ -296,6 +296,63 @@ class TestAsyncSession:
             asyncio.run(_test())
         assert SessionContext._get() is None
 
+    @pytest.mark.parametrize("cancel_shutdown", [False, True])
+    def test_shutdown_drains_handlers_that_need_the_loop(self, cancel_shutdown: bool) -> None:
+        async def check() -> None:
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            handling = asyncio.Event()
+            release = asyncio.Event()
+            order: list[str] = []
+
+            async def finish_event() -> None:
+                handling.set()
+                await release.wait()
+                await asyncio.to_thread(order.append, "handled")
+
+            class Observer(SerializablePlugin):
+                def register_event_handlers(self, registry) -> None:
+                    registry.register("work", self.handle)
+
+                def handle(self, _event_type, _data) -> None:
+                    future = asyncio.run_coroutine_threadsafe(finish_event(), loop)
+                    try:
+                        future.result(timeout=3)
+                    except TimeoutError:
+                        future.cancel()
+                        raise
+
+                @hook_impl
+                def after_session_end(self) -> None:
+                    assert asyncio.get_running_loop() is loop
+                    order.append("reported")
+
+            async def run_session() -> None:
+                async with async_session(plugins=Observer()) as ctx:
+                    ctx.event_reporter.report("work", {})
+
+            session_task = asyncio.create_task(run_session())
+            try:
+                await asyncio.wait_for(handling.wait(), timeout=3)
+                if cancel_shutdown:
+                    for _ in range(2):
+                        session_task.cancel()
+                        await asyncio.sleep(0)
+                        assert not session_task.done()
+                assert order == []
+            finally:
+                release.set()
+
+            if cancel_shutdown:
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(session_task, timeout=3)
+            else:
+                await asyncio.wait_for(session_task, timeout=3)
+
+            assert order == ["handled", "reported"]
+
+        asyncio.run(check())
+
 
 class TestNestedSessions:
     """Sessions can be nested; inner overrides outer."""
