@@ -8,17 +8,17 @@ The Phase 0 baseline uses Daglite main at `002c01d`. On macOS arm64, Daglite had
 
 ### 1. Baseline and lifecycle fixes
 
-- [ ] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks.
-- [ ] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends.
-- [ ] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary.
+- [x] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks. [PR #95](https://github.com/cswartzvi/daglite/pull/95) · [PR #97](https://github.com/cswartzvi/daglite/pull/97)
+- [x] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
+- [x] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
 
 Acceptance: startup and shutdown exceptions leave no active manager or processor behind. Each backend starts once per manager and every acquired resource is offered cleanup. A successful computation runs once when an observer raises.
 
 ### 2. Add the catalog and validation
 
-- [ ] Confirm redistribution rights and attribution for source, tests, and examples before porting them.
-- [ ] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples.
-- [ ] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers.
+- [x] Confirm redistribution rights and attribution for source, tests, and examples before porting them.
+- [x] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
+- [x] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 
 Acceptance: catalog and validation tests pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean base wheel imports and runs without Pydantic. A missing or incompatible Pydantic produces the extra's installation error only when the catalog is imported. An installed compatible version enables catalog use.
 
@@ -26,9 +26,9 @@ Acceptance: catalog and validation tests pass without a session, including lazy 
 
 Depends on the catalog acceptance checks in PR 2.
 
-- [ ] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`.
-- [ ] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic.
-- [ ] Document direct replacements and the behavior change in the [migration guide](user-guide/migrating-datasets.md). Remove the unsupported remote dataset reporter with the rest of this path.
+- [x] Replace documentation and examples that save implicitly or call `save_dataset()` and `load_dataset()`. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
+- [x] Remove the store, format registry and entry points, reporters, processor, save requests, worker queues, hooks, task options, session settings, environment setting, and associated resolver logic. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
+- [x] Document direct replacements and the behavior change in the [migration guide](user-guide/migrating-datasets.md). Remove the unsupported remote dataset reporter with the rest of this path. [PR #98](https://github.com/cswartzvi/daglite/pull/98)
 
 Acceptance: an end-to-end workflow saves explicitly after both a computation and a cache hit. A failed catalog write reaches the caller. Runs using only tasks and backends have no hidden persistence or dataset queue. Existing output files are left in place.
 
