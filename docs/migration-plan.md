@@ -34,14 +34,13 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 
 ### 4. Events, plugin placement, and worker logging
 
-Land coordinator event dispatch and draining first. Plugin placement, worker log forwarding, and catalog lifecycle callbacks can build on that dispatch contract in follow-up PRs.
-
-- [ ] Extract the event interface and replace the shared queue processor with a single coordinator dispatch path. Define typed envelopes, serialization, overflow handling, and graceful draining.
-- [ ] Define worker and coordinator plugin placement. Preserve registration identity when rebuilding a worker plugin.
+- [x] Dispatch inline, thread, and process events on one coordinator thread. Define the event envelope, serialization, overflow handling, and graceful draining, including async shutdown. [PR #99](https://github.com/cswartzvi/daglite/pull/99)
+- [x] Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
+- [x] Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
-- [ ] Move standard worker log forwarding into backend initialization. Port standalone logging configuration and instrumentation separately if that makes review easier.
+- [ ] Consolidate standalone logging configuration and instrumentation.
 
-Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
+Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
 
 ### 5. Backend contracts and process serialization
 

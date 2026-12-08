@@ -22,6 +22,7 @@ from daglite.logging.core import format_duration
 from daglite.logging.core import get_logger
 from daglite.logging.plugin import CentralizedLoggingPlugin
 from daglite.logging.plugin import LifecycleLoggingPlugin
+from daglite.logging.plugin import _TaskLifecycleHooks
 from daglite.plugins.reporters import ProcessEventReporter
 
 if TYPE_CHECKING:
@@ -103,9 +104,9 @@ class TestTaskLoggerAdapter:
         assert msg == "hello"
         assert "extra" in kwargs
 
-    def test_process_includes_map_index_in_key(self) -> None:
+    def test_process_preserves_the_resolved_map_index_in_key(self) -> None:
         mock_meta = Mock(id=uuid4(), map_index=3)
-        mock_meta.name = "my_task"
+        mock_meta.name = "my_task[3]"
         base = logging.getLogger("test.adapter.mapped")
         adapter = _TaskLoggerAdapter(base, {})
         with patch("daglite.logging.core.resolve_task_metadata", return_value=mock_meta):
@@ -272,11 +273,11 @@ class TestLifecycleInit:
 
 
 class TestLifecycleDirectHookPaths:
-    """Direct hook paths (reporter=None) for ``LifecycleLoggingPlugin``."""
+    """Direct task hook paths when no reporter is available."""
 
     @pytest.fixture()
-    def plugin(self) -> LifecycleLoggingPlugin:
-        return LifecycleLoggingPlugin()
+    def plugin(self) -> _TaskLifecycleHooks:
+        return LifecycleLoggingPlugin().create_worker_plugin()
 
     @pytest.fixture()
     def metadata(self) -> "TaskMetadata":

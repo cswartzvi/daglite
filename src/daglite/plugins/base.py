@@ -1,7 +1,6 @@
 """Interfaces for Daglite plugins."""
 
-from dataclasses import dataclass
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from typing_extensions import TypeIs
 
@@ -13,13 +12,10 @@ class EventHandlerPlugin(Protocol):
     """
     Plugin that registers coordinator-side event handlers.
 
-    Plugins implementing this protocol can:
-    1. Register coordinator-side event handlers via register_event_handlers()
-    2. Use reporter in worker-side hooks to send events back to coordinator
+    Use the reporter in task-side hooks to send events back to these callbacks.
 
     Examples:
     >>> from typing import Hashable
-    >>> from daglite.plugins.hooks.markers import hook_impl
     >>> class ProgressPlugin:
     ...     def register_event_handlers(self, registry):
     ...         registry.register("progress", self._update_progress)
@@ -27,12 +23,6 @@ class EventHandlerPlugin(Protocol):
     ...     def _update_progress(self, event_type: Hashable, event_data: dict[str, Any]):
     ...         # Coordinator-side handler
     ...         print(f"Progress: {event_data['percent']}%")
-    ...
-    ...     @hook_impl
-    ...     def after_node_execute(self, node_id, result, reporter=None):
-    ...         # Worker-side hook
-    ...         if reporter:
-    ...             reporter.report("progress", {"percent": 100})
     """
 
     def register_event_handlers(self, registry: EventRegistry) -> None:
@@ -52,8 +42,8 @@ class SerializablePlugin(Protocol):
     """
     Plugin that can be serialized for cross-process execution.
 
-    A plugin with worker placement must implement this protocol. Each process
-    worker reconstructs a fresh instance from the registration's configuration.
+    A task-side component implements this protocol so each process worker can
+    reconstruct a fresh instance from configuration.
 
     Example:
     >>> class MyPlugin:
@@ -94,19 +84,13 @@ class SerializablePlugin(Protocol):
         ...
 
 
-@dataclass(frozen=True)
-class PluginRegistration:
-    """Register a plugin under an explicit name in the coordinator or process workers."""
+@runtime_checkable
+class WorkerPluginProvider(Protocol):
+    """Supply the task-side hooks for a plugin registered by the application."""
 
-    name: str
-    plugin: object
-    placement: Literal["coordinator", "worker"] = "coordinator"
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("Plugin registration requires a non-empty name.")
-        if self.placement not in ("coordinator", "worker"):
-            raise ValueError(f"Unknown plugin placement: {self.placement!r}")
+    def create_worker_plugin(self) -> SerializablePlugin:
+        """Build a component for local tasks and capture its process worker configuration."""
+        ...
 
 
 def isinstance_serializable_plugin(obj: Any) -> TypeIs[SerializablePlugin]:  # pragma: no cover

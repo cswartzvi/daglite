@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from daglite.logging.core import LOGGER_EVENT
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.logging.core import get_logger
@@ -43,13 +42,11 @@ class CentralizedLoggingPlugin:
             logger.handle(record)
 
 
-def _register_worker_log_receiver(registry: EventRegistry, plugins: Iterable[object]) -> None:
-    """Attach one log receiver, honoring the lowest requested plugin threshold."""
+def _worker_log_receiver(plugins: Iterable[object]) -> CentralizedLoggingPlugin:
+    """Select one log receiver, honoring the lowest requested plugin threshold."""
     receivers = (plugin for plugin in plugins if isinstance(plugin, CentralizedLoggingPlugin))
     receiver = min(receivers, key=lambda plugin: plugin._level, default=None)
-    if receiver is None:
-        receiver = CentralizedLoggingPlugin(level=logging.NOTSET)
-    registry.register(LOGGER_EVENT, receiver._handle_log_event)
+    return receiver if receiver is not None else CentralizedLoggingPlugin(level=logging.NOTSET)
 
 
 class _TaskLifecycleHooks:
@@ -57,6 +54,15 @@ class _TaskLifecycleHooks:
 
     def __init__(self, name: str | None = None) -> None:
         self._logger = get_logger(name)
+
+    def to_config(self) -> dict[str, Any]:
+        """Capture the logger name for the task hooks."""
+        return {"name": self._logger.logger.name}
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> "_TaskLifecycleHooks":
+        """Create task hooks without configuring logging handlers."""
+        return cls(**config)
 
     @hook_impl
     def before_node_execute(
@@ -186,7 +192,7 @@ class _TaskLifecycleHooks:
             )
 
 
-class LifecycleLoggingPlugin(CentralizedLoggingPlugin, _TaskLifecycleHooks):
+class LifecycleLoggingPlugin(CentralizedLoggingPlugin):
     """
     Plugin that logs session and task lifecycle events.
 
@@ -202,7 +208,7 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin, _TaskLifecycleHooks):
         config: dict[str, Any] | None = None,
     ):
         super().__init__(level=level)
-        _TaskLifecycleHooks.__init__(self, name)
+        self._logger = get_logger(name)
 
         # Set logger level to ensure debug messages aren't filtered out.
         self._logger.logger.setLevel(level)
@@ -242,6 +248,10 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin, _TaskLifecycleHooks):
     def _apply_logging_config(self, config: dict[str, Any]) -> None:
         """Apply logging configuration using dictConfig."""
         logging.config.dictConfig(config)
+
+    def create_worker_plugin(self) -> _TaskLifecycleHooks:
+        """Provide task lifecycle hooks while the coordinator owns logging configuration."""
+        return _TaskLifecycleHooks(self._logger.logger.name)
 
     def register_event_handlers(self, registry: EventRegistry) -> None:
         """Register event handlers for task lifecycle events."""

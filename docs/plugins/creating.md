@@ -1,25 +1,27 @@
 # Creating Plugins
 
-## Plugin placement
+## Register plugins
 
-Use `register_plugins(...)` to set defaults for subsequent sessions, or pass `plugins=...` to `session()` or `async_session()` for one session. Plain plugin instances run in the coordinator process, which includes inline and thread-backed task hooks.
+Use `register_plugins(...)` to set defaults for subsequent sessions, or pass `plugins=...` to `session()` or `async_session()` for one session. Register each plugin instance once. Daglite keeps the registered instance for session hooks and coordinator event handlers.
 
-Use `PluginRegistration` to give a plugin a stable name. Set `placement="worker"` to run its hooks in process workers. Each process constructs its own instance from `to_config()` and `from_config()` on an importable class. The configuration must be pickle-serializable. Daglite preserves the registration name across that reconstruction, so two instances of the same class can have different configurations. Names must be unique within a session.
+Daglite generates distinct names for unnamed instances. Use keyword names with `register_plugins()` or a mapping with `session(plugins=...)` when names are useful in diagnostics.
 
 ```python
 from daglite import session
-from daglite.plugins import PluginRegistration, register_plugins
+from daglite.plugins import register_plugins
 
-register_plugins(PluginRegistration("progress", ProgressPlugin()))
-
-with session(
-    backend="process",
-    plugins=[PluginRegistration("audit", AuditPlugin(), placement="worker")],
-):
+register_plugins(ProgressPlugin())
+with session(backend="process", plugins=AuditPlugin()):
     ...
 ```
 
-Here, `ProgressPlugin` owns the progress state and subscribes to coordinator events. `AuditPlugin` implements the configuration methods and can publish notifications from its process worker hooks.
+## Supply task hooks
+
+A plugin author implements `create_worker_plugin()` when the plugin needs hooks to run with a task. The method returns the component that implements those hooks. Inline and thread-backed tasks use that component from the session, and each process worker reconstructs its own instance under the same registration name.
+
+For process execution, the component class must be importable and implement `to_config()` and `from_config()` with a pickle-serializable configuration. A plugin that defines task hooks directly can use them for inline or thread-backed tasks. Daglite names the plugin if its task-side component is missing or invalid. If reconstruction fails in a worker, that worker returns the named error before it executes the task body.
+
+In the example, `ProgressPlugin` keeps its state on the coordinator. `AuditPlugin` supplies the component that publishes audit notifications from task hooks. The application uses the same registration when switching backends.
 
 ## Event handlers
 

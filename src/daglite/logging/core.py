@@ -9,6 +9,7 @@ send log records from workers back to the coordinator/main process.
 import logging
 import threading
 from collections.abc import MutableMapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -78,32 +79,64 @@ def get_logger(name: str | None = None) -> logging.LoggerAdapter:
     return _TaskLoggerAdapter(logging.getLogger(name), {})
 
 
-def _install_worker_log_forwarding(reporter: EventReporter) -> None:
+@dataclass(frozen=True)
+class _WorkerLogLevels:
+    root: int
+    named: dict[str, tuple[int, bool]]
+    disabled_through: int
+    minimum: int
+
+
+def _snapshot_worker_log_levels(minimum: int) -> _WorkerLogLevels:
+    root = logging.getLogger()
+    return _WorkerLogLevels(
+        root=root.level,
+        named={
+            name: (logger.level, logger.disabled)
+            for name, logger in root.manager.loggerDict.copy().items()
+            if isinstance(logger, logging.Logger) and (logger.level or logger.disabled)
+        },
+        disabled_through=root.manager.disable,
+        minimum=minimum,
+    )
+
+
+def _install_worker_log_forwarding(reporter: EventReporter, levels: _WorkerLogLevels) -> None:
     """Route process worker loggers to the coordinator from worker startup."""
     root = logging.getLogger()
     root.filters.clear()
-    logging.basicConfig(level=logging.NOTSET, handlers=[_ReporterHandler(reporter)], force=True)
+    logging.basicConfig(
+        level=levels.root, handlers=[_ReporterHandler(reporter, minimum=levels.minimum)], force=True
+    )
     # A fork can inherit named file handlers and non-propagating loggers.
     for logger in root.manager.loggerDict.copy().values():
         if isinstance(logger, logging.Logger):
             logger.handlers.clear()
             logger.filters.clear()
             logger.setLevel(logging.NOTSET)
+            logger.disabled = False
             logger.propagate = True
+    for name, (level, disabled) in levels.named.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.disabled = disabled
+    logging.disable(levels.disabled_through)
 
 
 class _ReporterHandler(logging.Handler):
     """Send process worker log records through the event reporter."""
 
-    def __init__(self, reporter: EventReporter):
+    def __init__(self, reporter: EventReporter, *, minimum: int = logging.NOTSET):
         """
         Initialize handler with event reporter.
 
         Args:
             reporter: PluginEvent reporter for sending logs to coordinator
+            minimum: Minimum severity accepted by the coordinator's log receiver.
         """
         super().__init__()
         self._reporter = reporter
+        self._minimum = minimum
         self._emitting = threading.local()
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -129,7 +162,7 @@ class _ReporterHandler(logging.Handler):
             return
 
         # IPC and record serialization can themselves produce log records.
-        if getattr(self._emitting, "active", False):
+        if record.levelno < self._minimum or getattr(self._emitting, "active", False):
             return
 
         self._emitting.active = True
@@ -181,10 +214,7 @@ def _task_log_extra() -> dict[str, str]:
     if meta is None:
         return {TASK_EXTRA_ID: "", TASK_EXTRA_NAME: "", TASK_EXTRA_KEY: ""}
 
-    extra = build_task_extra(meta.id, meta.name)
-    if meta.map_index is not None:
-        extra[TASK_EXTRA_KEY] = f"{meta.name}[{meta.map_index}]"
-    return extra
+    return build_task_extra(meta.id, meta.name)
 
 
 def build_task_extra(task_id: UUID, task_name: str) -> dict[str, str]:

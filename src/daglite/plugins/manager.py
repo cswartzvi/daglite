@@ -3,13 +3,14 @@
 import importlib
 import logging
 import pickle
+from collections.abc import Mapping
 from inspect import isclass
 from typing import Any, TypedDict
 
 from pluggy import PluginManager
 
-from daglite.plugins.base import PluginRegistration
 from daglite.plugins.base import SerializablePlugin
+from daglite.plugins.base import WorkerPluginProvider
 from daglite.plugins.base import isinstance_event_handler_plugin
 from daglite.plugins.base import isinstance_serializable_plugin
 from daglite.plugins.base import issubclass_serializable_plugin
@@ -24,6 +25,11 @@ class _DaglitePluginManager(PluginManager):
     def __init__(self) -> None:
         super().__init__(HOOK_NAMESPACE)
         self.worker_plugins: dict[str, SerializablePlugin] = {}
+        self.task_hooks: PluginManager | None = None
+
+
+class _WorkerPluginError(RuntimeError):
+    """A named plugin could not initialize in a process worker."""
 
 
 class _WorkerPluginConfig(TypedDict):
@@ -37,19 +43,19 @@ _PLUGIN_MANAGER: _DaglitePluginManager | None = None
 # region Public API
 
 
-def register_plugins(*plugins: object) -> None:
+def register_plugins(*plugins: object, **named_plugins: object) -> None:
     """
     Register global plugin defaults for subsequent sessions.
 
-    Plain plugin instances run in the coordinator process. Use a named
-    `PluginRegistration` with worker placement for process workers.
-
     Args:
-        plugins: Plugin instances or explicit registrations.
+        plugins: Plugin instances. Daglite generates a distinct name for each instance.
+        named_plugins: Plugin instances registered under the supplied keyword names.
     """
     manager = _get_global_plugin_manager()
     for plugin in plugins:
         _register_plugin(manager, plugin)
+    for name, plugin in named_plugins.items():
+        _register_plugin(manager, plugin, name=name)
 
 
 def has_plugin(*plugin_types: type) -> bool:
@@ -68,74 +74,103 @@ def has_plugin(*plugin_types: type) -> bool:
         True if a matching plugin instance is registered, False otherwise.
     """
     manager = _get_global_plugin_manager()
-    return any(
-        isinstance(p, plugin_types)
-        for p in (*manager.get_plugins(), *manager.worker_plugins.values())
-    )
+    return any(isinstance(plugin, plugin_types) for plugin in manager.get_plugins())
 
 
 # region Internal API
 
 
-def _register_plugin(manager: _DaglitePluginManager, registration: object) -> None:
-    if isinstance(registration, PluginRegistration):
-        name = registration.name
-        plugin = registration.plugin
-        placement = registration.placement
-    else:
-        plugin = registration
-        name = manager.get_canonical_name(plugin)
-        placement = "coordinator"
-
-    if isclass(plugin):
+def _register_plugin(manager: PluginManager, plugin: object, *, name: str | None = None) -> None:
+    if plugin is None or isclass(plugin):
         raise TypeError(
             "daglite expects plugins to be registered as instances. "
             "Have you forgotten the `()` when registering a plugin class?"
         )
 
-    if not isinstance(registration, PluginRegistration) and manager.is_registered(plugin):
-        return
-
-    if name in manager.worker_plugins:
-        if placement == "worker" and manager.worker_plugins[name] is plugin:
+    existing = manager.get_name(plugin)
+    if name is None:
+        if existing is not None:
             return
-        raise ValueError(f"Plugin name {name!r} is already registered.")
+        base = type(plugin).__qualname__
+        name = base
+        suffix = 2
+        while manager.has_plugin(name):
+            name = f"{base}-{suffix}"
+            suffix += 1
+    elif not isinstance(name, str) or not name.strip():
+        raise ValueError("Plugin registration requires a non-empty name.")
 
-    if placement == "worker":
-        if manager.has_plugin(name):
-            raise ValueError(f"Plugin name {name!r} is already registered.")
-        if not isinstance_serializable_plugin(plugin):
-            raise TypeError(f"Worker plugin {name!r} must implement to_config() and from_config().")
-        manager.worker_plugins[name] = plugin
-    elif manager.get_name(plugin) != name:
+    if name != existing:
         manager.register(plugin, name=name)
 
 
-def build_plugin_manager(plugins: list[object], registry: EventRegistry) -> PluginManager:
-    """Create a session plugin manager and register its coordinator callbacks."""
+def build_plugin_manager(plugins: object | None, registry: EventRegistry) -> PluginManager:
+    """Create session managers for coordinator observers and local task hooks."""
     manager = _create_plugin_manager()
-    global_manager = _get_global_plugin_manager()
-    for name, plugin in global_manager.list_name_plugin():
+    for name, plugin in _get_global_plugin_manager().list_name_plugin():
         if plugin is not None:
             manager.register(plugin, name=name)
-    manager.worker_plugins.update(global_manager.worker_plugins)
 
-    for plugin in plugins:
-        _register_plugin(manager, plugin)
+    if isinstance(plugins, Mapping):
+        for name, plugin in plugins.items():
+            _register_plugin(manager, plugin, name=name)
+    elif isinstance(plugins, list):
+        for plugin in plugins:
+            _register_plugin(manager, plugin)
+    elif plugins is not None:
+        _register_plugin(manager, plugins)
 
-    for _, plugin in manager.list_name_plugin():
+    task_hooks = _create_plugin_manager()
+    for name, plugin in manager.list_name_plugin():
+        assert plugin is not None
+        task_plugin = plugin
+        if isinstance(plugin, WorkerPluginProvider):
+            try:
+                task_plugin = plugin.create_worker_plugin()
+            except Exception as exc:
+                raise _WorkerPluginError(
+                    f"Could not create task component for plugin {name!r}: {exc}"
+                ) from exc
+            if isclass(task_plugin) or not isinstance_serializable_plugin(task_plugin):
+                raise TypeError(
+                    f"Task component for plugin {name!r} must implement "
+                    "to_config() and from_config()."
+                )
+            manager.worker_plugins[name] = task_plugin
+        task_hooks.register(task_plugin, name=name)
         if isinstance_event_handler_plugin(plugin):
             plugin.register_event_handlers(registry)
+
+    manager.task_hooks = task_hooks
+    return manager
+
+
+def task_plugin_manager(manager: PluginManager) -> PluginManager:
+    """Resolve local task hooks while preserving managers already built in a worker."""
+    if isinstance(manager, _DaglitePluginManager) and manager.task_hooks is not None:
+        return manager.task_hooks
     return manager
 
 
 def serialize_plugin_manager(
     plugin_manager: PluginManager,
 ) -> dict[str, _WorkerPluginConfig]:
-    """Capture the configuration of explicitly placed worker plugins by registration name."""
+    """Capture author-supplied task components under their registration names."""
     configs: dict[str, _WorkerPluginConfig] = {}
     if not isinstance(plugin_manager, _DaglitePluginManager):
         return configs
+
+    from .hooks.specs import WorkerSideNodeSpecs
+
+    node_hooks = vars(WorkerSideNodeSpecs)
+    for name, plugin in plugin_manager.list_name_plugin():
+        if plugin is None or name in plugin_manager.worker_plugins:
+            continue
+        if any(hook.name in node_hooks for hook in plugin_manager.get_hookcallers(plugin) or ()):
+            raise TypeError(
+                f"Plugin {name!r} defines task hooks but has no process worker component. "
+                "The plugin must implement create_worker_plugin()."
+            )
 
     for name, plugin in plugin_manager.worker_plugins.items():
         cls = type(plugin)
@@ -162,12 +197,16 @@ def deserialize_plugin_manager(plugin_configs: dict[str, _WorkerPluginConfig]) -
         class_path = entry["class_path"]
         plugin_class = _resolve_class_from_path(class_path)
         if not issubclass_serializable_plugin(plugin_class):
-            raise TypeError(f"Could not import serializable worker plugin {name!r}: {class_path}")
+            raise _WorkerPluginError(
+                f"Could not import serializable worker plugin {name!r}: {class_path}"
+            )
         try:
             plugin = plugin_class.from_config(entry["config"])
+            if isclass(plugin) or not isinstance_serializable_plugin(plugin):
+                raise TypeError("from_config() must return a serializable task component instance.")
+            manager.register(plugin, name=name)
         except Exception as exc:
-            raise RuntimeError(f"Could not initialize worker plugin {name!r}") from exc
-        manager.register(plugin, name=name)
+            raise _WorkerPluginError(f"Could not initialize worker plugin {name!r}: {exc}") from exc
     return manager
 
 

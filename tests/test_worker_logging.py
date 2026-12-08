@@ -15,9 +15,9 @@ from daglite._resolvers import resolve_plugin_manager
 from daglite.backends.manager import BackendManager
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
-from daglite.plugins import PluginRegistration
 from daglite.settings import DagliteSettings
 
+from .examples.plugins import PluginWithTaskHooks
 from .examples.plugins import SerializablePlugin
 
 
@@ -49,6 +49,7 @@ def test_session_forwards_worker_logs_without_a_logging_plugin(
 @task(cache=True)
 def report_from_worker(value: int) -> list[tuple[str, float, int]]:
     logger = logging.getLogger("example.library")
+    assert not logger.isEnabledFor(logging.DEBUG)
     logger.warning("worker computed %s", value, extra={"job_id": "example"})
     logging.addLevelName(35, "WORKER_NOTICE")
     try:
@@ -87,7 +88,7 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
         monkeypatch.setattr(logger, "propagate", False)
     library.addHandler(Recorder())
 
-    coordinator = SerializablePlugin()
+    coordinator = object()
     worker_first = SerializablePlugin(threshold=0.6, name="worker-a")
     worker_second = SerializablePlugin(threshold=0.9, name="worker-b")
     worker_first.call_count = 100
@@ -97,13 +98,13 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
     try:
         with session(
             backend="process",
-            plugins=[
-                plugin,
-                CentralizedLoggingPlugin(level=logging.WARNING),
-                PluginRegistration("coordinator", coordinator),
-                PluginRegistration("first", worker_first, placement="worker"),
-                PluginRegistration("second", worker_second, placement="worker"),
-            ],
+            plugins={
+                "lifecycle": plugin,
+                "centralized": CentralizedLoggingPlugin(level=logging.WARNING),
+                "coordinator": coordinator,
+                "first": PluginWithTaskHooks(worker_first),
+                "second": PluginWithTaskHooks(worker_second),
+            },
             settings=settings,
         ):
             expected = [[("worker-a", 0.6, 1), ("worker-b", 0.9, 1)]]
@@ -112,7 +113,6 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
     finally:
         file_handler.close()
 
-    assert coordinator.call_count == 0
     assert worker_first.call_count == 100
     assert worker_second.call_count == 0
     assert [record.getMessage() for record in records] == [
@@ -124,7 +124,8 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
     assert warning.funcName == "report_from_worker"
     assert warning.pathname == __file__
     assert vars(warning)["job_id"] == "example"
-    assert vars(warning)["daglite_task_name"].startswith("report_from_worker")
+    assert vars(warning)["daglite_task_name"] == "report_from_worker[0]"
+    assert vars(warning)["daglite_task_key"] == "report_from_worker[0]"
     assert error.levelno == 35
     assert error.levelname == "WORKER_NOTICE"
     assert error.exc_text is not None and "ValueError: worker exception" in error.exc_text
@@ -134,3 +135,36 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
     assert "Starting task using process backend" in log_text
     assert "Using cached result" in log_text
     assert not (tmp_path / "run.log").exists()
+
+
+@task
+def _read_counter(_input: int) -> int:
+    component = resolve_plugin_manager().get_plugin("PluginWithTaskHooks")
+    assert isinstance(component, SerializablePlugin)
+    return component.call_count
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+def test_one_plugin_registration_runs_task_hooks_on_every_backend(backend: str) -> None:
+    plugin = PluginWithTaskHooks(SerializablePlugin())
+    settings = DagliteSettings(max_parallel_processes=1, max_backend_threads=1, cache_store=None)
+    with session(backend=backend, plugins=plugin, settings=settings):
+        assert map_tasks(_read_counter, [0], backend=backend) == [1]
+        assert map_tasks(_read_counter, [0], backend=backend) == [2]
+
+
+class _BrokenWorker(SerializablePlugin):
+    @classmethod
+    def from_config(cls, config):
+        raise ValueError("invalid plugin configuration")
+
+
+def test_worker_initialization_failure_reaches_the_caller_with_plugin_name() -> None:
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=None)
+    with session(plugins={"audit": PluginWithTaskHooks(_BrokenWorker())}, settings=settings):
+        backend = BackendManager.get_active().get("process")
+        with pytest.raises(
+            RuntimeError,
+            match="Could not initialize worker plugin 'audit': invalid plugin configuration",
+        ):
+            backend.submit(os.getpid, ()).result(timeout=15)

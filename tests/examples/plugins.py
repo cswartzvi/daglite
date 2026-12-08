@@ -232,6 +232,16 @@ class SerializablePlugin:
         self.call_count += 1
 
 
+class PluginWithTaskHooks:
+    """Test plugin that supplies a task component to Daglite."""
+
+    def __init__(self, component: SerializablePlugin) -> None:
+        self.component = component
+
+    def create_worker_plugin(self) -> SerializablePlugin:
+        return self.component
+
+
 class AnotherSerializablePlugin:
     """Another serializable plugin for testing multiple plugins."""
 

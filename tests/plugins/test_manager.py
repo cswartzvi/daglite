@@ -8,7 +8,6 @@ For execution-level plugin integration tests, see tests/integration/test_plugins
 
 import pytest
 
-from daglite.plugins import PluginRegistration
 from daglite.plugins.events import EventRegistry
 from daglite.plugins.manager import _create_plugin_manager
 from daglite.plugins.manager import _get_global_plugin_manager
@@ -18,7 +17,7 @@ from daglite.plugins.manager import deserialize_plugin_manager
 from daglite.plugins.manager import register_plugins
 from daglite.plugins.manager import serialize_plugin_manager
 from tests.examples.plugins import CounterPlugin
-from tests.examples.plugins import NonSerializablePlugin
+from tests.examples.plugins import PluginWithTaskHooks
 from tests.examples.plugins import SerializablePlugin
 
 
@@ -110,8 +109,8 @@ class TestPluginPlacement:
         monkeypatch.setattr("daglite.plugins.manager._PLUGIN_MANAGER", None)
 
     def test_coordinator_plugins_stay_in_session(self) -> None:
-        plugin = SerializablePlugin(name="coordinator")
-        register_plugins(PluginRegistration("local", plugin))
+        plugin = object()
+        register_plugins(local=plugin)
         manager = build_plugin_manager([], EventRegistry())
         assert manager.get_plugin("local") is plugin
         assert serialize_plugin_manager(manager) == {}
@@ -120,17 +119,17 @@ class TestPluginPlacement:
         first = SerializablePlugin(threshold=0.6, name="first")
         second = SerializablePlugin(threshold=0.8, name="second")
         first.call_count = 12
-        register_plugins(PluginRegistration("global-audit", first, placement="worker"))
+        register_plugins(global_audit=PluginWithTaskHooks(first))
         manager = build_plugin_manager(
-            [PluginRegistration("session-audit", second, placement="worker")], EventRegistry()
+            {"session_audit": PluginWithTaskHooks(second)}, EventRegistry()
         )
 
-        assert manager.get_plugins() == set()
+        assert all(isinstance(plugin, PluginWithTaskHooks) for plugin in manager.get_plugins())
         configs = serialize_plugin_manager(manager)
-        assert list(configs) == ["global-audit", "session-audit"]
+        assert list(configs) == ["global_audit", "session_audit"]
         restored = deserialize_plugin_manager(configs)
-        restored_first = restored.get_plugin("global-audit")
-        restored_second = restored.get_plugin("session-audit")
+        restored_first = restored.get_plugin("global_audit")
+        restored_second = restored.get_plugin("session_audit")
         assert isinstance(restored_first, SerializablePlugin)
         assert isinstance(restored_second, SerializablePlugin)
         assert (restored_first.threshold, restored_first.name, restored_first.call_count) == (
@@ -146,28 +145,48 @@ class TestPluginPlacement:
         assert restored_first is not first
         assert restored_second is not second
         assert list(serialize_plugin_manager(build_plugin_manager([], EventRegistry()))) == [
-            "global-audit"
+            "global_audit"
         ]
 
-    def test_names_cannot_be_reused_across_placements(self) -> None:
-        register_plugins(PluginRegistration("audit", CounterPlugin()))
-        with pytest.raises(ValueError, match="Plugin name 'audit' is already registered"):
+    def test_unnamed_instances_get_distinct_registration_names(self) -> None:
+        register_plugins(
+            PluginWithTaskHooks(SerializablePlugin(name="first")),
+            PluginWithTaskHooks(SerializablePlugin(name="second")),
+        )
+        restored = deserialize_plugin_manager(
+            serialize_plugin_manager(build_plugin_manager([], EventRegistry()))
+        )
+        assert {name for name, _ in restored.list_name_plugin()} == {
+            "PluginWithTaskHooks",
+            "PluginWithTaskHooks-2",
+        }
+
+    def test_names_cannot_be_reused(self) -> None:
+        register_plugins(audit=CounterPlugin())
+        with pytest.raises(ValueError, match="Plugin name already registered: audit"):
             build_plugin_manager(
-                [PluginRegistration("audit", SerializablePlugin(), placement="worker")],
-                EventRegistry(),
+                {"audit": PluginWithTaskHooks(SerializablePlugin())}, EventRegistry()
             )
 
-    def test_worker_plugin_requires_configuration_methods(self) -> None:
-        with pytest.raises(TypeError, match="Worker plugin 'audit' must implement"):
-            register_plugins(
-                PluginRegistration("audit", NonSerializablePlugin(), placement="worker")
-            )
+    def test_plain_task_hooks_are_rejected_before_a_process_runs(self) -> None:
+        register_plugins(audit=SerializablePlugin())
+        manager = build_plugin_manager([], EventRegistry())
+        with pytest.raises(TypeError, match="Plugin 'audit' defines task hooks"):
+            serialize_plugin_manager(manager)
+
+    def test_worker_component_requires_configuration_methods(self) -> None:
+        class BrokenAuthor:
+            def create_worker_plugin(self) -> object:
+                return object()
+
+        with pytest.raises(TypeError, match="Task component for plugin 'audit' must implement"):
+            build_plugin_manager({"audit": BrokenAuthor()}, EventRegistry())
 
     def test_local_worker_class_fails_before_pool_start(self) -> None:
         class LocalPlugin(SerializablePlugin):
             pass
 
-        register_plugins(PluginRegistration("local", LocalPlugin(), placement="worker"))
+        register_plugins(local=PluginWithTaskHooks(LocalPlugin()))
         with pytest.raises(TypeError, match="Worker plugin 'local' must have an importable class"):
             serialize_plugin_manager(build_plugin_manager([], EventRegistry()))
 
@@ -176,14 +195,16 @@ class TestPluginPlacement:
     ) -> None:
         plugin = SerializablePlugin()
         monkeypatch.setattr(plugin, "to_config", lambda: {"callback": lambda: None})
-        register_plugins(PluginRegistration("audit", plugin, placement="worker"))
+        register_plugins(audit=PluginWithTaskHooks(plugin))
         with pytest.raises(
             TypeError, match="Could not serialize configuration for worker plugin 'audit'"
         ):
             serialize_plugin_manager(build_plugin_manager([], EventRegistry()))
 
     def test_unknown_worker_class_fails_with_registration_name(self) -> None:
-        with pytest.raises(TypeError, match="Could not import serializable worker plugin 'audit'"):
+        with pytest.raises(
+            RuntimeError, match="Could not import serializable worker plugin 'audit'"
+        ):
             deserialize_plugin_manager(
                 {"audit": {"class_path": "nonexistent.module.ClassName", "config": {}}}
             )
