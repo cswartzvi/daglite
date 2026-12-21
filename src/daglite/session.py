@@ -46,7 +46,6 @@ from pluggy import PluginManager
 
 from daglite._context import SessionContext
 from daglite.cache.store import CacheStore
-from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.events import EventProcessor
 from daglite.settings import DagliteSettings
 
@@ -64,7 +63,7 @@ def session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
+    plugins: object | None = None,
     settings: DagliteSettings | None = None,
 ) -> Iterator[SessionContext]:
     """
@@ -73,13 +72,12 @@ def session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        plugins: Extra plugin instances for this session only.
+        plugins: A plugin instance, list, or mapping of names to instances for this session.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
     Yields:
         The active `SessionContext` for the duration of the block.
     """
-    plugins = plugins if isinstance(plugins, list) else [plugins] if plugins is not None else []
     ctx = _build_context(
         backend=backend,
         cache_store=cache_store,
@@ -99,7 +97,7 @@ async def async_session(
     *,
     backend: str | None = None,
     cache_store: str | CacheStore | None = None,
-    plugins: SerializablePlugin | list[SerializablePlugin] | None = None,
+    plugins: object | None = None,
     settings: DagliteSettings | None = None,
 ) -> AsyncIterator[SessionContext]:
     """
@@ -108,13 +106,12 @@ async def async_session(
     Args:
         backend: Name of the backend to default. If `None` uses `settings.backend`.
         cache_store: Cache store configuration. Can be a `CacheStore` or a string path.
-        plugins: Extra plugin instances for this session only.
+        plugins: A plugin instance, list, or mapping of names to instances for this session.
         settings: A `DagliteSettings` override. Falls back to the global settings singleton.
 
     Yields:
         The active `SessionContext` for the duration of the block.
     """
-    plugins = plugins if isinstance(plugins, list) else [plugins] if plugins is not None else []
     ctx = _build_context(
         backend=backend,
         cache_store=cache_store,
@@ -136,7 +133,7 @@ def _build_context(
     *,
     backend: str | None,
     cache_store: str | CacheStore | None,
-    plugins: list[SerializablePlugin] | None,
+    plugins: object | None,
     settings: DagliteSettings | None,
 ) -> SessionContext:
     """Assemble a session context from the provided arguments and global defaults."""
@@ -148,7 +145,7 @@ def _build_context(
     settings = settings if settings is not None else get_global_settings()
     backend = backend if backend is not None else settings.backend
 
-    plugin_manager, event_processor = _setup_plugins(plugins or [])
+    plugin_manager, event_processor = _setup_plugins(plugins)
     session_id = uuid4()
     event_reporter = DirectEventReporter(callback=event_processor.dispatch, session_id=session_id)
 
@@ -168,18 +165,22 @@ def _build_context(
     return context
 
 
-def _setup_plugins(plugins: list[Any]) -> tuple[PluginManager, EventProcessor]:
+def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcessor]:
     """
     Creates a plugin manager and event processor for this session.
 
     Follows the same pattern as `engine._setup_plugin_system`.
     """
+    from daglite.logging.core import LOGGER_EVENT
+    from daglite.logging.plugin import _worker_log_receiver
     from daglite.plugins.events import EventProcessor
     from daglite.plugins.events import EventRegistry
     from daglite.plugins.manager import build_plugin_manager
 
     registry = EventRegistry()
     plugin_manager = build_plugin_manager(plugins, registry)
+    receiver = _worker_log_receiver(plugin for _, plugin in plugin_manager.list_name_plugin())
+    registry.register(LOGGER_EVENT, receiver._handle_log_event)
     event_processor = EventProcessor(registry)
     return plugin_manager, event_processor
 

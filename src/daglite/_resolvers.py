@@ -86,18 +86,20 @@ def resolve_backend() -> str:
 
 def resolve_plugin_manager() -> PluginManager:
     """
-    Resolve the active ``PluginManager``.
+    Resolve the plugin manager for the current task's execution context.
 
     Resolution order: ``BackendContext`` → ``SessionContext`` → null plugin manager.
     """
     from daglite.plugins.manager import create_null_plugin_manager
+    from daglite.plugins.manager import task_plugin_manager
 
-    return _resolve_from_chain(
+    manager = _resolve_from_chain(
         "plugin_manager",
         BackendContext._get(),
         SessionContext._get(),
         default_factory=create_null_plugin_manager,
     )
+    return task_plugin_manager(manager)
 
 
 def resolve_hook() -> HookRelay:

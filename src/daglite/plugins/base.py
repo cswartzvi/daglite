@@ -12,13 +12,10 @@ class EventHandlerPlugin(Protocol):
     """
     Plugin that registers coordinator-side event handlers.
 
-    Plugins implementing this protocol can:
-    1. Register coordinator-side event handlers via register_event_handlers()
-    2. Use reporter in worker-side hooks to send events back to coordinator
+    Use the reporter in task-side hooks to send events back to these callbacks.
 
     Examples:
     >>> from typing import Hashable
-    >>> from daglite.plugins.hooks.markers import hook_impl
     >>> class ProgressPlugin:
     ...     def register_event_handlers(self, registry):
     ...         registry.register("progress", self._update_progress)
@@ -26,12 +23,6 @@ class EventHandlerPlugin(Protocol):
     ...     def _update_progress(self, event_type: Hashable, event_data: dict[str, Any]):
     ...         # Coordinator-side handler
     ...         print(f"Progress: {event_data['percent']}%")
-    ...
-    ...     @hook_impl
-    ...     def after_node_execute(self, node_id, result, reporter=None):
-    ...         # Worker-side hook
-    ...         if reporter:
-    ...             reporter.report("progress", {"percent": 100})
     """
 
     def register_event_handlers(self, registry: EventRegistry) -> None:
@@ -51,8 +42,8 @@ class SerializablePlugin(Protocol):
     """
     Plugin that can be serialized for cross-process execution.
 
-    ProcessPool and distributed backends require plugins to be serializable.
-    Plugins implementing this protocol can reconstruct themselves on workers.
+    A task-side component implements this protocol so each process worker can
+    reconstruct a fresh instance from configuration.
 
     Example:
     >>> class MyPlugin:
@@ -90,6 +81,15 @@ class SerializablePlugin(Protocol):
         Returns:
             New plugin instance
         """
+        ...
+
+
+@runtime_checkable
+class WorkerPluginProvider(Protocol):
+    """Supply the task-side hooks for a plugin registered by the application."""
+
+    def create_worker_plugin(self) -> SerializablePlugin:
+        """Build a component for local tasks and capture its process worker configuration."""
         ...
 
 

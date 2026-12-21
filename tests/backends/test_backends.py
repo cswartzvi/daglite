@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite._resolvers import resolve_event_reporter
 from daglite.backends.local import ProcessBackend
@@ -94,20 +93,20 @@ class TestProcessSubmitHelpers:
             def Queue(self, *, maxsize: int) -> Queue[object]:
                 return Queue(maxsize=maxsize)
 
-        def fail_serialization(_context: BackendContext) -> dict[str, Any]:
-            raise ValueError("cannot serialize worker configuration")
+        def fail_to_start_pool(**_kwargs: Any) -> None:
+            raise ValueError("cannot start worker pool")
 
         monkeypatch.setattr(
             ProcessBackend,
             "_determine_mp_context",
             staticmethod(lambda: SimpleNamespace(Manager=TrackedManager)),
         )
-        monkeypatch.setattr(BackendContext, "to_dict", fail_serialization)
+        monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
 
         with session() as ctx:
             mgr = BackendManager.get_active()
             assert ctx.event_processor is not None
-            with pytest.raises(ValueError, match="cannot serialize worker configuration"):
+            with pytest.raises(ValueError, match="cannot start worker pool"):
                 mgr.get("process")
 
             assert closed == [True]

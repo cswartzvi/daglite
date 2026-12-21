@@ -1,5 +1,7 @@
 """Backend implementations for local execution (inline, threading, multiprocessing)."""
 
+from __future__ import annotations
+
 import contextvars
 import os
 import sys
@@ -9,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from typing_extensions import override
@@ -18,6 +20,14 @@ from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite.backends.base import Backend
 from daglite.plugins.events import EVENT_QUEUE_SIZE
+from daglite.plugins.manager import _WorkerPluginError
+
+if TYPE_CHECKING:
+    from daglite.logging.core import _WorkerLogLevels
+
+_process_plugin_error: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_process_plugin_error", default=None
+)
 
 
 class InlineBackend(Backend):
@@ -123,8 +133,13 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
+        from daglite.logging.core import _snapshot_worker_log_levels
+        from daglite.logging.plugin import _worker_log_receiver
 
         assert self._session is not None
+        context_data = context.to_dict()
+        plugins = (plugin for _, plugin in self._session.plugin_manager.list_name_plugin())
+        log_levels = _snapshot_worker_log_levels(_worker_log_receiver(plugins)._level)
 
         with ExitStack() as cleanup:
             # A queue server acknowledges accepted events without a worker feeder thread.
@@ -138,9 +153,10 @@ class ProcessBackend(Backend):
                 cleanup.callback(event_processor.remove_source, source_id)
 
             payload = _ProcessPayload(
-                context_data=context.to_dict(),
+                context_data=context_data,
                 event_queue=event_queue,
                 session_id=self._session.session_id,
+                log_levels=log_levels,
             )
 
             self._executor = ProcessPoolExecutor(
@@ -183,6 +199,7 @@ class _ProcessPayload:
     context_data: dict[str, Any]
     event_queue: Any
     session_id: UUID
+    log_levels: _WorkerLogLevels
 
 
 @dataclass(frozen=True)
@@ -199,6 +216,9 @@ def _process_submit(
     submit_ctx: _ProcessSubmitContext,
 ) -> Any:
     """Run one submitted callable with per-call backend context overrides."""
+    error = _process_plugin_error.get()
+    if error is not None:
+        raise _WorkerPluginError(error)
     with SubmitContext(map_index=submit_ctx.map_index):
         return func(*args, **kwargs)
 
@@ -211,12 +231,17 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     context variable so that tasks have access to session infrastructure (events, plugins,
     cache).
     """
+    from daglite.logging.core import _install_worker_log_forwarding
     from daglite.plugins.reporters import ProcessEventReporter
 
     event_reporter = ProcessEventReporter(payload.event_queue, session_id=payload.session_id)
+    _install_worker_log_forwarding(event_reporter, payload.log_levels)
 
-    ctx = BackendContext.from_dict(
-        payload.context_data,
-        event_reporter=event_reporter,
-    )
+    try:
+        ctx = BackendContext.from_dict(payload.context_data, event_reporter=event_reporter)
+    except _WorkerPluginError as exc:
+        # ProcessPoolExecutor masks initializer exceptions as BrokenProcessPool.
+        # Report the named error through the task future before invoking the callable.
+        _process_plugin_error.set(str(exc))
+        return
     ctx.__enter__()
