@@ -1,16 +1,8 @@
-"""
-Logging plugin for cross-process/thread execution.
-
-This module provides logging that works seamlessly across different execution backends
-(threading, multiprocessing, distributed) by leveraging the event reporter system to
-send log records from workers back to the coordinator/main process.
-"""
+"""Task context and process worker log forwarding."""
 
 import logging
 import threading
-from collections.abc import MutableMapping
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
 from daglite._resolvers import resolve_task_metadata
@@ -19,64 +11,25 @@ from daglite.plugins.reporters import EventReporter
 
 LOGGER_EVENT = "daglite.logging"  # Event name for log records sent via reporter
 
-DEFAULT_LOGGER_NAME_COORD = "daglite.lifecycle"  # Coordinator-side default logger
-DEFAULT_LOGGER_NAME_TASKS = "daglite.tasks"  # Worker-side default logger
-
 TASK_EXTRA_ID = "daglite_task_id"  # LogRecord extra field for task ID
 TASK_EXTRA_NAME = "daglite_task_name"  # LogRecord extra field for task name
 TASK_EXTRA_KEY = "daglite_task_key"  # LogRecord extra field for task key (name + map index)
 
 
-def get_logger(name: str | None = None) -> logging.LoggerAdapter:
+class TaskContextFilter(logging.Filter):
     """
-    Get a logger instance that works across process/thread/machine boundaries.
+    Fill missing task fields on a log record before a handler formats or queues it.
 
-    This is the main entry point into daglite logging for user code. It returns a standard
-    Python `logging.LoggerAdapter` that automatically:
-    - Injects task context (`daglite_task_name`, `daglite_task_id`, and `daglite_task_key`) into
-      all log records
-    - Uses the same standard logging configuration as other loggers.
-
-    Args:
-        name: Logger name for code organization. If None, uses "daglite.tasks". Typically use
-            `__name__` for module-based naming. Note: Task context (daglite_task_name,
-            daglite_task_id, daglite_task_key) is automatically added to log records
-            regardless of logger name and can be used in formatters.
-
-    Returns:
-        A LoggerAdapter that adds the current task context.
-
-    Examples:
-        >>> from daglite import task
-        >>> from daglite.logging import get_logger
-
-        Simple usage - automatic task context in logs
-        >>> @task
-        ... def my_task(x):
-        ...     logger = get_logger()  # Uses "daglite.tasks" logger
-        ...     logger.info(f"Processing {x}")  # Output: "Node: my_task - ..."
-        ...     return x * 2
-
-        Module-based naming for code organization
-        >>> @task
-        ... def custom_logging(x):
-        ...     logger = get_logger(__name__)  # Uses module name
-        ...     logger.info(f"Custom log for {x}")  # Still has task_name in output
-        ...     return x
-
-        Configure logging with custom format
-        >>> import logging
-        >>> logging.basicConfig(
-        ...     format="%(daglite_task_name)s [%(levelname)s] %(message)s", level=logging.INFO
-        ... )
+    Attach to a handler in the emitting thread. Explicit fields and forwarded task
+    metadata take precedence. Outside a task each missing field defaults to "".
     """
-    if name is None and resolve_task_metadata() is not None:
-        name = DEFAULT_LOGGER_NAME_TASKS
 
-    if name is None:
-        name = DEFAULT_LOGGER_NAME_COORD
-
-    return _TaskLoggerAdapter(logging.getLogger(name), {})
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Enrich the record without suppressing it."""
+        fields = vars(record)
+        for key, value in _task_log_extra().items():
+            fields.setdefault(key, value)
+        return True
 
 
 @dataclass(frozen=True)
@@ -180,35 +133,6 @@ class _ReporterHandler(logging.Handler):
             self._emitting.active = False
 
 
-class _TaskLoggerAdapter(logging.LoggerAdapter):
-    """
-    Logger adapter that automatically injects task context into log records.
-
-    The task context is automatically derived from the current execution context when available,
-    requiring no manual setup from users.
-    """
-
-    def process(self, msg: Any, kwargs: MutableMapping[str, Any]) -> tuple[Any, dict[str, Any]]:
-        """
-        Process log call to inject task context.
-
-        Injects ``daglite_task_id``, ``daglite_task_name``, and ``daglite_task_key`` into the log
-        record's extra dict. When a :class:`TaskContext` is active (inside a task), values are
-        derived automatically. Otherwise, safe empty defaults are set so formatters using
-        ``%(daglite_task_key)s`` never crash. Callers can always override via explicit
-        ``extra=build_task_extra(...)`` — ``setdefault`` ensures explicit values take priority.
-
-        Args:
-            msg: Log message
-            kwargs: Keyword arguments from log call
-
-        Returns:
-            Tuple of (message, modified kwargs with task context)
-        """
-        kwargs["extra"] = {**_task_log_extra(), **(kwargs.get("extra") or {})}
-        return msg, dict(kwargs)
-
-
 def _task_log_extra() -> dict[str, str]:
     meta = resolve_task_metadata()
     if meta is None:
@@ -220,15 +144,3 @@ def _task_log_extra() -> dict[str, str]:
 def build_task_extra(task_id: UUID, task_name: str) -> dict[str, str]:
     """Build task context dict for logging extra fields."""
     return {TASK_EXTRA_ID: str(task_id), TASK_EXTRA_NAME: task_name, TASK_EXTRA_KEY: task_name}
-
-
-def format_duration(duration: float) -> str:
-    """Format duration in seconds to human-readable string."""
-    if duration < 1:
-        return f"{duration * 1000:.0f} ms"
-    elif duration < 60:
-        return f"{duration:.2f} s"
-    else:
-        minutes = int(duration // 60)
-        seconds = duration % 60
-        return f"{minutes} min {seconds:.2f} s"

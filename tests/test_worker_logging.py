@@ -12,9 +12,11 @@ from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite._resolvers import resolve_plugin_manager
+from daglite._resolvers import resolve_task_metadata
 from daglite.backends.manager import BackendManager
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
+from daglite.logging import TaskContextFilter
 from daglite.settings import DagliteSettings
 
 from .examples.plugins import PluginWithTaskHooks
@@ -168,3 +170,44 @@ def test_worker_initialization_failure_reaches_the_caller_with_plugin_name() -> 
             match="Could not initialize worker plugin 'audit': invalid plugin configuration",
         ):
             backend.submit(os.getpid, ()).result(timeout=15)
+
+
+@task
+def _log_identity(index: int) -> str:
+    logger = logging.getLogger("example.identity")
+    logger.warning("in task %d", index)
+    logger.warning("override %d", index, extra={"daglite_task_key": "custom", "job_id": index})
+    metadata = resolve_task_metadata()
+    assert metadata is not None
+    return str(metadata.id)
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+def test_task_context_on_standard_loggers(
+    backend: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    logger = logging.getLogger("example.identity")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(caplog.handler, "filters", [TaskContextFilter()])
+    settings = DagliteSettings(max_parallel_processes=1, max_backend_threads=2, cache_store=None)
+    with session(backend=backend, settings=settings):
+        ids = map_tasks(_log_identity, [0, 1], backend=backend)
+    logger.warning("after tasks")
+
+    records = [r for r in caplog.records if r.name == logger.name]
+    assert len(records) == 5
+    fields = {r.getMessage(): vars(r) for r in records}
+    assert ids[0] != ids[1]
+    for index, task_id in enumerate(ids):
+        name = f"_log_identity[{index}]"
+        plain = fields[f"in task {index}"]
+        assert plain["daglite_task_id"] == task_id
+        assert plain["daglite_task_name"] == plain["daglite_task_key"] == name
+        override = fields[f"override {index}"]
+        assert override["daglite_task_id"] == task_id
+        assert override["daglite_task_name"] == name
+        assert override["daglite_task_key"] == "custom"
+        assert override["job_id"] == index
+    for field in ("daglite_task_id", "daglite_task_name", "daglite_task_key"):
+        assert fields["after tasks"][field] == ""

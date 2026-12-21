@@ -10,19 +10,19 @@ import posixpath
 import re
 from collections.abc import Iterator
 from collections.abc import MutableMapping
+from pathlib import Path
 from typing import Any, Callable, Concatenate, Generic, Literal, TypeVar, cast
 
 from typing_extensions import TypeVar as DefaultTypeVar
 from typing_extensions import override
 
+from daglite._instrument import instrument_context
 from daglite.catalog._base import BaseFieldSentinel
 from daglite.catalog._base import CatalogFieldInfo
 from daglite.catalog._context import CatalogContext
 from daglite.catalog._context import PathTemplate
 from daglite.catalog._context import collect_format_params as _collect_format_params
 from daglite.catalog._context import is_absolute_path
-from daglite.catalog._logging import display_path as _display_path
-from daglite.catalog._logging import instrument_context
 from daglite.catalog._validation import make_type_adapter
 from daglite.catalog.fields.core import _SubcatalogField
 from daglite.catalog.formats._base import FileFormat
@@ -32,6 +32,15 @@ R = TypeVar("R")
 K = DefaultTypeVar("K", default=str)
 
 logger = logging.getLogger(__name__)
+
+
+def _display_path(path: str) -> str:
+    """Render local paths with native separators and leave remote URLs intact."""
+    if "://" in path:
+        return path
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
+        path = path[1:]
+    return str(Path(path).resolve())
 
 
 # region Folder

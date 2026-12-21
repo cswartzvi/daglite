@@ -1,16 +1,12 @@
-import json
 import logging
-import logging.config
-import os
 from collections.abc import Hashable
 from collections.abc import Iterable
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from daglite._instrument import format_duration
+from daglite.logging.config import _configure_lifecycle_logging
 from daglite.logging.core import build_task_extra
-from daglite.logging.core import format_duration
-from daglite.logging.core import get_logger
 from daglite.plugins.events import EventRegistry
 from daglite.plugins.hooks.markers import hook_impl
 from daglite.plugins.reporters import EventReporter
@@ -19,12 +15,10 @@ from daglite.tasks import TaskMetadata
 
 class CentralizedLoggingPlugin:
     """
-    Plugin that enables centralized logging via the reporter system.
+    Set a minimum level for process worker log forwarding.
 
-    This plugin centralizes logs from out-of-process or distributed workers to the coordinator. On
-    the worker side, log records are sent to the coordinator using the reporter system. On the
-    coordinator side, log records are reconstructed and emitted through the standard logging
-    framework.
+    Sessions already forward worker logs. When multiple logging plugins are
+    registered, the lowest requested level applies to the shared receiver.
 
     Args:
         level: Minimum log level to handle on coordinator side (default: WARNING).
@@ -52,12 +46,12 @@ def _worker_log_receiver(plugins: Iterable[object]) -> CentralizedLoggingPlugin:
 class _TaskLifecycleHooks:
     """Emit task lifecycle events without installing logging handlers."""
 
-    def __init__(self, name: str | None = None) -> None:
-        self._logger = get_logger(name)
+    def __init__(self, name: str) -> None:
+        self._logger = logging.getLogger(name)
 
     def to_config(self) -> dict[str, Any]:
         """Capture the logger name for the task hooks."""
-        return {"name": self._logger.logger.name}
+        return {"name": self._logger.name}
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "_TaskLifecycleHooks":
@@ -79,7 +73,10 @@ class _TaskLifecycleHooks:
             reporter.report("daglite-logging-node-start", data)
         else:
             backend = metadata.backend or "inline"
-            self._logger.info(f"Task '{metadata.name}' - Starting task using {backend} backend")
+            self._logger.info(
+                f"Task '{metadata.name}' - Starting task using {backend} backend",
+                extra=build_task_extra(metadata.id, metadata.name),
+            )
 
     @hook_impl
     def after_node_execute(
@@ -99,7 +96,8 @@ class _TaskLifecycleHooks:
         else:
             self._logger.info(
                 f"Task '{metadata.name}' - Completed task successfully "
-                f"in {format_duration(duration)}"
+                f"in {format_duration(duration)}",
+                extra=build_task_extra(metadata.id, metadata.name),
             )
 
     @hook_impl
@@ -123,7 +121,8 @@ class _TaskLifecycleHooks:
             error_type = type(error).__name__
             self._logger.error(
                 f"Task '{metadata.name}' - Failed after {format_duration(duration)}: "
-                f"{error_type}: {error}"
+                f"{error_type}: {error}",
+                extra=build_task_extra(metadata.id, metadata.name),
             )
 
     @hook_impl
@@ -147,7 +146,8 @@ class _TaskLifecycleHooks:
             error_type = type(error).__name__
             self._logger.warning(
                 f"Task '{metadata.name}' - Retrying after failure (attempt {attempt}): "
-                f"{error_type}: {error}"
+                f"{error_type}: {error}",
+                extra=build_task_extra(metadata.id, metadata.name),
             )
 
     @hook_impl
@@ -167,10 +167,15 @@ class _TaskLifecycleHooks:
             }
             reporter.report("daglite-logging-node-retry-result", data)
         else:
+            extra = build_task_extra(metadata.id, metadata.name)
             if succeeded:
-                self._logger.info(f"Task '{metadata.name}' - Retry succeeded on attempt {attempt}")
+                self._logger.info(
+                    f"Task '{metadata.name}' - Retry succeeded on attempt {attempt}", extra=extra
+                )
             else:
-                self._logger.debug(f"Task '{metadata.name}' - Retry attempt {attempt} failed")
+                self._logger.debug(
+                    f"Task '{metadata.name}' - Retry attempt {attempt} failed", extra=extra
+                )
 
     @hook_impl
     def on_cache_hit(
@@ -197,8 +202,10 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin):
     Plugin that logs session and task lifecycle events.
 
     Args:
-        name: Optional logger name to use (default: "daglite").
+        name: Optional logger name to use (default: "daglite.lifecycle").
         level: Optional minimum log level to handle on coordinator side (default: INFO).
+        config: Explicit dictConfig settings. By default the plugin reuses handlers
+            installed by configure_logging or loads the bundled CLI preset.
     """
 
     def __init__(
@@ -208,50 +215,13 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin):
         config: dict[str, Any] | None = None,
     ):
         super().__init__(level=level)
-        self._logger = get_logger(name)
-
-        # Set logger level to ensure debug messages aren't filtered out.
-        self._logger.logger.setLevel(level)
-
-        # Load logging config if not provided
-        config = config if config is not None else self._load_default_config()
-        self._apply_logging_config(config)
-
-    @property
-    def _config_path(self) -> Path:
-        """Path to the default logging configuration file."""
-        return Path(__file__).parent / "logging.json"
-
-    def _load_default_config(self) -> dict[str, Any]:
-        """
-        Load default logging configuration from :attr:`_config_path`.
-
-        If the `DAGLITE_DEBUG` environment variable is set (any truthy value), the base `daglite`
-        logger is configured with the `file` handler so that internal debug logs (logs outside of
-        `daglite.lifecycle` and `daglite.tasks`) are written to `run.log`. By default these are
-        suppressed.
-        """
-        config_path = self._config_path
-        if config_path.exists():
-            with open(config_path) as f:
-                config = json.load(f)
-        else:  # pragma: no cover
-            raise FileNotFoundError(f"Default logging configuration not found at {config_path}")
-
-        if os.environ.get("DAGLITE_DEBUG"):
-            loggers = config.get("loggers", {})
-            if "daglite" in loggers and "daglite.lifecycle" in loggers:  # pragma: no branch
-                loggers["daglite"]["handlers"] = loggers["daglite.lifecycle"]["handlers"]
-
-        return config
-
-    def _apply_logging_config(self, config: dict[str, Any]) -> None:
-        """Apply logging configuration using dictConfig."""
-        logging.config.dictConfig(config)
+        self._logger = logging.getLogger(name if name is not None else "daglite.lifecycle")
+        self._logger.setLevel(level)
+        _configure_lifecycle_logging(config)
 
     def create_worker_plugin(self) -> _TaskLifecycleHooks:
         """Provide task lifecycle hooks while the coordinator owns logging configuration."""
-        return _TaskLifecycleHooks(self._logger.logger.name)
+        return _TaskLifecycleHooks(self._logger.name)
 
     def register_event_handlers(self, registry: EventRegistry) -> None:
         """Register event handlers for task lifecycle events."""
