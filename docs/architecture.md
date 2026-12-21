@@ -11,14 +11,14 @@ flowchart LR
     App["Application code"] --> Runtime["Tasks, workflows, and sessions"]
     App --> Parallel["Parallel API and backends"]
     App --> Catalog["Catalog"]
-    App --> Instrument["Logging and instrumentation"]
+    App --> Logging["Python logging"]
     Runtime --> Cache["Computational cache"]
     Runtime --> Parallel
     Runtime --> Hooks["Synchronous Pluggy hooks"]
     Runtime --> Events["Events"]
     Parallel --> Events
     Runtime --> LoggingBridge["Worker logging integration"]
-    LoggingBridge --> Instrument
+    LoggingBridge --> Logging
     LoggingBridge --> Events
     Catalog --> Adapters["Validation and format adapters"]
 ```
@@ -30,7 +30,7 @@ flowchart LR
 | Catalog | Declare, load, validate, and explicitly persist application data. Catalogs work without an active session. |
 | Validation and format adapters | Bind field annotations and formats to specific libraries without importing the workflow runtime. |
 | Events and hooks | Events carry notifications. Synchronous Pluggy hooks run where a caller explicitly allows a plugin to affect behavior. |
-| Logging and instrumentation | Configure standard Python logging and instrument calls outside Daglite. The runtime installs a separate bridge for process workers. |
+| Python logging | Applications configure standard Python handlers. Daglite supplies task context, optional lifecycle logging, and process worker forwarding. |
 | Cache | Store disposable results of computations independently of application data. |
 
 These components ship in one distribution. The package root can re-export common APIs without initializing a plugin manager, mutating a format registry, configuring logging, or importing optional dependencies.
@@ -61,7 +61,7 @@ Producers enqueue notifications for one coordinator consumer. Use typed envelope
 
 On graceful shutdown, close submissions, stop or join producers as appropriate, and drain accepted events through completed handlers before final reporting. A flush is a barrier in the dispatch path. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.
 
-User and library code can use `logging.getLogger(__name__)`. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Standalone helpers such as `log_session`, `log_step`, and `log_call` work without an active Daglite session.
+User and library code can use `logging.getLogger(__name__)`. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Daglite’s bundled handlers use `TaskContextFilter` to fill missing task fields while preserving explicit values and forwarded metadata. Applications can attach the same filter to their own handlers.
 
 ## Computational cache
 

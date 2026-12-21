@@ -9,10 +9,10 @@ from typing import Any, TypeVar, overload
 
 from typing_extensions import override
 
-from daglite._instrument import instrument_call
 from daglite.catalog._base import BaseFieldSentinel
 from daglite.catalog._base import CatalogFieldInfo
 from daglite.catalog._context import CatalogContext
+from daglite.catalog._logging import instrument_call
 
 R = TypeVar("R")
 

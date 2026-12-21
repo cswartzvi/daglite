@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from pathlib import Path
@@ -16,15 +15,11 @@ import pytest
 
 from daglite import session
 from daglite import task
-from daglite._instrument import format_duration
 from daglite.logging import TaskContextFilter
-from daglite.logging import configure_logging
-from daglite.logging import log_call
-from daglite.logging import log_session
-from daglite.logging import log_step
 from daglite.logging.core import LOGGER_EVENT
 from daglite.logging.core import _ReporterHandler
 from daglite.logging.core import build_task_extra
+from daglite.logging.core import format_duration
 from daglite.logging.plugin import CentralizedLoggingPlugin
 from daglite.logging.plugin import LifecycleLoggingPlugin
 from daglite.logging.plugin import _TaskLifecycleHooks
@@ -301,83 +296,18 @@ def test_bundled_handlers_all_supply_context(tmp_path: Path, monkeypatch: pytest
     assert "outside a task" in (tmp_path / "run.log").read_text(encoding="utf-8")
 
 
-def test_standalone_configuration_reuses_application_handlers(tmp_path: Path, capsys):
-    logger = logging.getLogger("example.app")
-    logfile = tmp_path / "app.log"
-    existing = logging.getLogger().handlers[:]
-    configure_logging()
-    configure_logging(console="plain", log_file=logfile)
-    with pytest.raises(ValueError):
-        configure_logging(console_level="INVALID")
+def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
     plugin = LifecycleLoggingPlugin()
-    assert logging.getLogger().handlers[: len(existing)] == existing
 
     @task
     def work() -> None:
-        logger.info("in a task")
+        logging.getLogger("daglite.tasks").info("in a task")
 
     with session(plugins=plugin):
         work()
-    logger.debug("file only")
-    output = capsys.readouterr().err
-    assert output.count("Task 'work' - in a task") == 1
-    assert output.count("Task 'work' - Starting task") == 1
-    assert "file only" not in output
-    configure_logging(console="none")
-    assert logging.getLogger().handlers == existing
-    text = logfile.read_text(encoding="utf-8")
-    assert text.count("in a task") == 1
+
+    text = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert text.count("Task 'work' - in a task") == 1
     assert text.count("Task 'work' - Starting task") == 1
-    assert "file only" in text
-
-
-def test_standalone_instrumentation(caplog):
-    logger = logging.getLogger("example.app")
-
-    @log_call(logger, "read {path} x{count}")
-    def read(path: str, count: int = 2) -> str:
-        return path * count
-
-    assert read.__name__ == "read"
-    with caplog.at_level(logging.DEBUG, logger=logger.name):
-        with log_session(logger), log_step(logger, "import", verbose=True):
-            assert read("a") == "aa"
-    records = [r for r in caplog.records if r.name == logger.name]
-    start, step, call, done, finished, end = records
-    assert start.getMessage().startswith("Starting log session ")
-    assert step.levelno == logging.INFO
-    assert call.levelno == logging.DEBUG
-    assert call.getMessage() == "Starting read a x2"
-    assert done.getMessage().startswith("Finished read a x2 in ")
-    assert finished.getMessage().startswith("Finished import in ")
-    assert end.getMessage().startswith(f"Finished log session {start.getMessage().split()[-1]} in ")
-    with pytest.raises(ValueError, match="unknown"):
-        log_call(logger, "read {unknown}")(read)
-
-
-def test_log_call_rejects_deferred_iteration():
-    def rows():
-        yield 1
-
-    with pytest.raises(TypeError, match="log_step"):
-        log_call(logging.getLogger(__name__), "read rows")(rows)
-
-
-def test_log_call_awaits_completion_and_reraises(caplog):
-    logger = logging.getLogger("example.async")
-    failure = ValueError("failed")
-
-    @log_call(logger, "read {path}", verbose=True)
-    async def read(path: str) -> None:
-        await asyncio.sleep(0)
-        raise failure
-
-    with caplog.at_level(logging.INFO, logger=logger.name), pytest.raises(ValueError) as exc:
-        with log_session(logger):
-            asyncio.run(read(path="a"))
-    assert exc.value is failure
-    records = [r for r in caplog.records if r.name == logger.name]
-    assert records[1].getMessage() == "Starting read a"
-    assert records[2].getMessage().startswith("Failed read a after ")
-    assert [r for r in records if r.exc_info] == [records[-1]]
-    assert records[-1].getMessage().startswith("Failed log session ")
+    assert "Task 'work' - Task 'work'" not in text

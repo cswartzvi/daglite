@@ -144,3 +144,15 @@ def _task_log_extra() -> dict[str, str]:
 def build_task_extra(task_id: UUID, task_name: str) -> dict[str, str]:
     """Build task context dict for logging extra fields."""
     return {TASK_EXTRA_ID: str(task_id), TASK_EXTRA_NAME: task_name, TASK_EXTRA_KEY: task_name}
+
+
+def format_duration(duration: float) -> str:
+    """Format duration in seconds to human-readable string."""
+    if duration < 1:
+        return f"{duration * 1000:.0f} ms"
+    elif duration < 60:
+        return f"{duration:.2f} s"
+    else:
+        minutes = int(duration // 60)
+        seconds = duration % 60
+        return f"{minutes} min {seconds:.2f} s"

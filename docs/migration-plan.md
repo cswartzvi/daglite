@@ -38,7 +38,7 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 - [x] Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [x] Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
-- [x] Consolidate standalone logging configuration and timing helpers. Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and reuse the timing helpers for catalog I/O.
+- [x] Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and forwarded metadata. [PR #101](https://github.com/cswartzvi/daglite/pull/101)
 
 Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
 
@@ -81,7 +81,7 @@ Acceptance: concurrent cache readers see complete entries and custom stores reco
 | `load_dataset()`, `save_dataset()`, task dataset options, session `dataset_store`, and `DAGLITE_DATASET_STORE` | Load and save through a catalog, with explicit paths, selection, and error handling. |
 | Custom dataset classes, stores, drivers, format entry points, and dataset hooks | Use catalog readers and writers, format adapters, and catalog lifecycle callbacks. Move computational cache extensions to the cache store contract. |
 | Dataset path templates and task name templates | Use catalog path templates for persistence and keep task display labels distinct from the stable task name. |
-| `daglite.logging.get_logger()` | Use `logging.getLogger(__name__)` with `configure_logging()` or add `TaskContextFilter()` to application handlers. Use the `daglite.tasks` logger for the bundled task output in the CLI. |
+| `daglite.logging.get_logger()` | Use `logging.getLogger(__name__)`. Add `TaskContextFilter()` to application handlers that need task fields. Use the `daglite.tasks` logger for the bundled task output in the CLI. |
 | Ignored `gather_tasks(backend=...)`, `@task(timeout=...)`, and `max_timeout_workers` | Use event-loop concurrency for async gathering. Expose deadline or cancellation options only with documented guarantees. |
 | Python 3.10 and existing cache directories | Upgrade to Python 3.11 or later for the consolidated line. Plan for cold caches when upgrading. |
 

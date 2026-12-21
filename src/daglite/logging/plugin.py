@@ -4,9 +4,9 @@ from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
-from daglite._instrument import format_duration
 from daglite.logging.config import _configure_lifecycle_logging
 from daglite.logging.core import build_task_extra
+from daglite.logging.core import format_duration
 from daglite.plugins.events import EventRegistry
 from daglite.plugins.hooks.markers import hook_impl
 from daglite.plugins.reporters import EventReporter
@@ -204,8 +204,7 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin):
     Args:
         name: Optional logger name to use (default: "daglite.lifecycle").
         level: Optional minimum log level to handle on coordinator side (default: INFO).
-        config: Explicit dictConfig settings. By default the plugin reuses handlers
-            installed by configure_logging or loads the bundled CLI preset.
+        config: Python dictConfig settings. Defaults to the bundled CLI preset.
     """
 
     def __init__(
