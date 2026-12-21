@@ -905,6 +905,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Built-in
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -921,6 +939,37 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#worker-logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Worker logging
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -1433,6 +1482,25 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#worker-logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Worker logging
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -1450,7 +1518,10 @@
 
 
 <h1 id="built-in-plugins">Built-in Plugins<a class="headerlink" href="#built-in-plugins" title="Permanent link">&para;</a></h1>
-<!-- TODO: Logging plugin, rich plugin -->
+<h2 id="worker-logging">Worker logging<a class="headerlink" href="#worker-logging" title="Permanent link">&para;</a></h2>
+<p>Use Python's standard <code>logging.getLogger(__name__)</code> in your code. Process workers started in a Daglite session forward log records to the coordinator using the event queue. Configure logger levels, formatters, and file handlers on the coordinator. Workers copy the logger levels when the process pool starts so filtered records stay off the queue. The coordinator applies its logging configuration when it receives a record. Forwarded records retain the original logger name, level, source location, process and thread information, and exception text. Custom record fields must be pickle-serializable.</p>
+<p><code>CentralizedLoggingPlugin(level=...)</code> sets a minimum level for replayed worker logs. <code>LifecycleLoggingPlugin</code> also logs session and task lifecycle messages and configures Rich console output and <code>run.log</code> by default. Its configuration is applied on the coordinator. Worker logging can also use the coordinator's existing Python logging setup without a logging plugin.</p>
+<p><code>daglite.logging.get_logger()</code> adds task context to a standard logger. Ordinary Python loggers in process workers also get task context when they publish a record.</p>
 
 
 
