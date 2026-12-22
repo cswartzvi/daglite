@@ -19,8 +19,8 @@ from typing_extensions import override
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite.backends.base import Backend
+from daglite.plugins._worker import WorkerPluginError
 from daglite.plugins.events import EVENT_QUEUE_SIZE
-from daglite.plugins.manager import _WorkerPluginError
 
 if TYPE_CHECKING:
     from daglite.logging.core import _WorkerLogLevels
@@ -218,7 +218,7 @@ def _process_submit(
     """Run one submitted callable with per-call backend context overrides."""
     error = _process_plugin_error.get()
     if error is not None:
-        raise _WorkerPluginError(error)
+        raise WorkerPluginError(error)
     with SubmitContext(map_index=submit_ctx.map_index):
         return func(*args, **kwargs)
 
@@ -239,7 +239,7 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
 
     try:
         ctx = BackendContext.from_dict(payload.context_data, event_reporter=event_reporter)
-    except _WorkerPluginError as exc:
+    except WorkerPluginError as exc:
         # ProcessPoolExecutor masks initializer exceptions as BrokenProcessPool.
         # Report the named error through the task future before invoking the callable.
         _process_plugin_error.set(str(exc))
