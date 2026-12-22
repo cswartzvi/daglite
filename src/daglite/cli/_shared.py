@@ -92,7 +92,7 @@ def parse_settings_overrides(settings: tuple[str, ...]) -> dict[str, Any]:
         if get_origin(field_type) is Union or isinstance(field_type, types.UnionType):
             field_type = get_args(field_type)[0]
         try:
-            overrides[setting_name] = _parse_param_value(setting_value, field_type)
+            overrides[setting_name] = parse_param_value(setting_value, field_type)
         except ValueError as e:
             raise ValueError(
                 f"Invalid value for setting {setting_name!r}: {setting_value!r}. {e}"
@@ -112,12 +112,12 @@ def discover_workflows(root_modname: str) -> list[tuple[str, _WorkflowMeta]]:
     Returns:
         A list of tuples containing the dotted path to each workflow and its metadata.
     """
-    root_modname = _filepath_to_module(root_modname)
-    _ensure_cwd_on_path()
+    root_modname = filepath_to_module(root_modname)
+    ensure_cwd_on_path()
 
     results: list[tuple[str, _WorkflowMeta]] = []
 
-    for modname in _iter_modules_under(root_modname):
+    for modname in iter_modules_under(root_modname):
         mod = importlib.import_module(modname)
         for name, obj in inspect.getmembers(mod):
             if isinstance(obj, BaseWorkflow):
@@ -175,7 +175,7 @@ def build_workflow_app(workflow: Workflow, target: str, *, show_meta_flags: bool
     """Build a temporary Cyclopts app for one concrete workflow."""
     wf_app = App(
         name=workflow.name,
-        usage=f"{_cli_name()} run {target}",
+        usage=f"{cli_name()} run {target}",
         help_flags=["-h", "--help"] if show_meta_flags else [],
         version_flags=["--version"] if show_meta_flags else [],
     )
@@ -212,10 +212,10 @@ class _WorkflowMeta:
 
 @lru_cache(maxsize=256)
 def _resolve_import_path(spec: str) -> Any:
-    spec = _filepath_to_module(spec)
-    mod_name, attr = _split_target(spec)
+    spec = filepath_to_module(spec)
+    mod_name, attr = split_target(spec)
 
-    _ensure_cwd_on_path()
+    ensure_cwd_on_path()
 
     mod = importlib.import_module(mod_name)
     try:
@@ -224,14 +224,14 @@ def _resolve_import_path(spec: str) -> Any:
         raise AttributeError(f"Module {mod_name!r} has no attribute {attr!r}.") from e
 
 
-def _ensure_cwd_on_path() -> None:
+def ensure_cwd_on_path() -> None:
     """Ensure the current working directory is on *sys.path*."""
     cwd = str(Path.cwd())
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
 
 
-def _filepath_to_module(spec: str) -> str:
+def filepath_to_module(spec: str) -> str:
     """
     Convert a filesystem path to a dotted module path when applicable.
 
@@ -272,7 +272,8 @@ def _filepath_to_module(spec: str) -> str:
     return module_path
 
 
-def _iter_modules_under(root_modname: str):
+def iter_modules_under(root_modname: str):
+    """Yield the root module name and any modules below it."""
     root = importlib.import_module(root_modname)
     yield root.__name__
 
@@ -283,7 +284,7 @@ def _iter_modules_under(root_modname: str):
         yield module_info.name
 
 
-def _parse_param_value(value: str, param_type: type | None) -> Any:
+def parse_param_value(value: str, param_type: type | None) -> Any:
     """
     Parse a parameter value string into the appropriate type.
 
@@ -323,7 +324,8 @@ def _parse_param_value(value: str, param_type: type | None) -> Any:
             return value
 
 
-def _resolved_signature(workflow: Workflow) -> inspect.Signature:
+def resolved_signature(workflow: Workflow) -> inspect.Signature:
+    """Resolve workflow annotations when type hints are available."""
     signature = workflow.signature
     try:
         hints = typing.get_type_hints(workflow.func)
@@ -338,7 +340,8 @@ def _resolved_signature(workflow: Workflow) -> inspect.Signature:
     return signature.replace(parameters=params, return_annotation=return_annotation)
 
 
-def _split_target(spec: str) -> tuple[str, str]:
+def split_target(spec: str) -> tuple[str, str]:
+    """Split a workflow target into a module name and an attribute."""
     if ":" in spec:
         mod_name, attr = spec.split(":", 1)
     else:
@@ -352,14 +355,15 @@ def _split_target(spec: str) -> tuple[str, str]:
     return mod_name, attr
 
 
-def _cli_name() -> str:
+def cli_name() -> str:
+    """Return the command name for CLI usage messages."""
     argv0 = Path(sys.argv[0]).name
     if argv0 == "__main__.py" and __package__:
         return f"py -m {__package__}"
     return argv0
 
 
-def _is_async_workflow(workflow: Workflow) -> bool:
+def is_async_workflow(workflow: Workflow) -> bool:
     """Check if a workflow is an instance of AsyncWorkflow."""
     from daglite.workflows import AsyncWorkflow
 

@@ -7,6 +7,7 @@ cross-subsystem scenarios are in tests/integration/.
 import pickle
 import tempfile
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -237,12 +238,13 @@ class TestFileDriverPathResolution:
                 assert not driver.exists(absolute_path)
                 assert not Path(absolute_path).exists()
 
-    def test_windows_absolute_key_bypasses_base_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            driver = FileDriver(tmpdir)
+    def test_windows_absolute_key_bypasses_base_path(self) -> None:
+        fs = MagicMock(protocol="file")
+        driver = FileDriver("/tmp/base", fs=fs)
+        windows_key = "C:/tmp/windows-absolute.bin"
 
-            windows_key = "C:/tmp/windows-absolute.bin"
-            assert driver._full_path(windows_key) == windows_key
+        assert driver.save(windows_key, b"value") == windows_key
+        fs.open.assert_called_once_with(windows_key, "wb")
 
     def test_local_uri_key_bypasses_base_path(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -261,8 +263,6 @@ class TestFileDriverPathResolution:
                 assert not driver.exists(uri_key)
 
     def test_remote_uri_protocol_mismatch_raises(self):
-        from unittest.mock import MagicMock
-
         mock_fs = MagicMock()
         mock_fs.exists.return_value = False
 
@@ -272,8 +272,6 @@ class TestFileDriverPathResolution:
             driver.save("s3://bucket/key.bin", b"value")
 
     def test_remote_driver_accepts_matching_uri_keys(self):
-        from unittest.mock import MagicMock
-
         mock_file = MagicMock()
         mock_file.__enter__.return_value = mock_file
         mock_file.__exit__.return_value = None
@@ -296,8 +294,6 @@ class TestFileDriverPathResolution:
         mock_fs.rm.assert_called_once_with(key)
 
     def test_remote_driver_rejects_local_uri_keys(self):
-        from unittest.mock import MagicMock
-
         mock_fs = MagicMock()
         mock_fs.exists.return_value = False
 
@@ -366,8 +362,6 @@ class TestFileDriverIsLocal:
 
     def test_remote_protocol_is_not_local(self):
         """Remote protocol (e.g. s3://) reports is_local=False."""
-        from unittest.mock import MagicMock
-
         mock_fs = MagicMock()
         driver = FileDriver("s3://my-bucket/prefix", fs=mock_fs)
         assert driver.is_local is False

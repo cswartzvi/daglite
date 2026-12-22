@@ -8,9 +8,16 @@ from pathlib import Path
 import pytest
 
 from daglite.cache.store import CacheStore
-from daglite.cli._shared import _parse_param_value
+from daglite.cli._shared import cli_name
+from daglite.cli._shared import ensure_cwd_on_path
+from daglite.cli._shared import filepath_to_module
+from daglite.cli._shared import is_async_workflow
+from daglite.cli._shared import iter_modules_under
 from daglite.cli._shared import normalize_tokens
+from daglite.cli._shared import parse_param_value
 from daglite.cli._shared import parse_settings_overrides
+from daglite.cli._shared import resolved_signature
+from daglite.cli._shared import split_target
 from daglite.cli.core import main
 
 
@@ -235,48 +242,48 @@ class TestSetupCliPlugins:
 
 
 class TestParseParamValue:
-    """Test suite for _parse_param_value function."""
+    """Test suite for parse_param_value function."""
 
     def test_parse_none_type(self):
-        assert _parse_param_value("test", None) == "test"
+        assert parse_param_value("test", None) == "test"
 
     def test_parse_int(self):
-        assert _parse_param_value("42", int) == 42
-        assert _parse_param_value("-10", int) == -10
+        assert parse_param_value("42", int) == 42
+        assert parse_param_value("-10", int) == -10
 
     def test_parse_int_invalid(self):
         with pytest.raises(ValueError, match="Cannot convert"):
-            _parse_param_value("not_a_number", int)
+            parse_param_value("not_a_number", int)
 
     def test_parse_float(self):
-        assert _parse_param_value("3.14", float) == 3.14
-        assert _parse_param_value("-2.5", float) == -2.5
+        assert parse_param_value("3.14", float) == 3.14
+        assert parse_param_value("-2.5", float) == -2.5
 
     def test_parse_float_invalid(self):
         with pytest.raises(ValueError, match="Cannot convert"):
-            _parse_param_value("not_a_float", float)
+            parse_param_value("not_a_float", float)
 
     def test_parse_bool_true(self):
-        assert _parse_param_value("true", bool) is True
-        assert _parse_param_value("True", bool) is True
-        assert _parse_param_value("1", bool) is True
-        assert _parse_param_value("yes", bool) is True
-        assert _parse_param_value("y", bool) is True
+        assert parse_param_value("true", bool) is True
+        assert parse_param_value("True", bool) is True
+        assert parse_param_value("1", bool) is True
+        assert parse_param_value("yes", bool) is True
+        assert parse_param_value("y", bool) is True
 
     def test_parse_bool_false(self):
-        assert _parse_param_value("false", bool) is False
-        assert _parse_param_value("False", bool) is False
-        assert _parse_param_value("0", bool) is False
-        assert _parse_param_value("no", bool) is False
-        assert _parse_param_value("n", bool) is False
-        assert _parse_param_value("anything", bool) is False
+        assert parse_param_value("false", bool) is False
+        assert parse_param_value("False", bool) is False
+        assert parse_param_value("0", bool) is False
+        assert parse_param_value("no", bool) is False
+        assert parse_param_value("n", bool) is False
+        assert parse_param_value("anything", bool) is False
 
     def test_parse_str(self):
-        assert _parse_param_value("hello", str) == "hello"
-        assert _parse_param_value("123", str) == "123"
+        assert parse_param_value("hello", str) == "hello"
+        assert parse_param_value("123", str) == "123"
 
     def test_parse_custom_type_success(self):
-        result = _parse_param_value("/tmp/test", Path)
+        result = parse_param_value("/tmp/test", Path)
         assert isinstance(result, Path)
         assert result == Path("/tmp/test")
 
@@ -285,67 +292,47 @@ class TestParseParamValue:
             def __init__(self, value):
                 raise TypeError("Cannot convert")
 
-        result = _parse_param_value("test", UnconvertibleType)
+        result = parse_param_value("test", UnconvertibleType)
         assert result == "test"
 
 
 class TestFilepathToModule:
-    """Tests for _filepath_to_module in _shared.py."""
+    """Tests for filepath_to_module in _shared.py."""
 
     def test_passthrough_dotted_path(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("tests.examples.workflows") == "tests.examples.workflows"
+        assert filepath_to_module("tests.examples.workflows") == "tests.examples.workflows"
 
     def test_passthrough_colon_target(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("mod.sub:func") == "mod.sub:func"
+        assert filepath_to_module("mod.sub:func") == "mod.sub:func"
 
     def test_filepath_with_slashes(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("tests/examples/workflows.py") == "tests.examples.workflows"
+        assert filepath_to_module("tests/examples/workflows.py") == "tests.examples.workflows"
 
     def test_filepath_with_colon_target(self):
-        from daglite.cli._shared import _filepath_to_module
-
         assert (
-            _filepath_to_module("tests/examples/workflows.py:math_workflow")
+            filepath_to_module("tests/examples/workflows.py:math_workflow")
             == "tests.examples.workflows:math_workflow"
         )
 
     def test_filepath_relative_prefix(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("./tests/examples/workflows.py") == "tests.examples.workflows"
+        assert filepath_to_module("./tests/examples/workflows.py") == "tests.examples.workflows"
 
     def test_directory_trailing_slash(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("tests/examples/") == "tests.examples"
+        assert filepath_to_module("tests/examples/") == "tests.examples"
 
     def test_backslash_filepath(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("tests\\examples\\workflows.py") == "tests.examples.workflows"
+        assert filepath_to_module("tests\\examples\\workflows.py") == "tests.examples.workflows"
 
     def test_backslash_relative_prefix(self):
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module(".\\tests\\examples\\workflows.py") == "tests.examples.workflows"
+        assert filepath_to_module(".\\tests\\examples\\workflows.py") == "tests.examples.workflows"
 
     def test_windows_drive_letter_no_attr(self):
         """Drive-letter colon (C:\\...) should not be split as a target separator."""
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("C:\\proj\\workflows.py") == "proj.workflows"
+        assert filepath_to_module("C:\\proj\\workflows.py") == "proj.workflows"
 
     def test_windows_drive_letter_with_attr(self):
         """Drive-letter path with :attr suffix should be split correctly."""
-        from daglite.cli._shared import _filepath_to_module
-
-        assert _filepath_to_module("C:\\proj\\workflows.py:my_wf") == "proj.workflows:my_wf"
+        assert filepath_to_module("C:\\proj\\workflows.py:my_wf") == "proj.workflows:my_wf"
 
 
 class TestNormalizeTokens:
@@ -390,64 +377,52 @@ class TestParseSettingsOverrides:
 
 
 class TestSplitTarget:
-    """Tests for _split_target."""
+    """Tests for split_target."""
 
     def test_no_separator_raises(self):
-        from daglite.cli._shared import _split_target
-
         with pytest.raises(ValueError, match="Expected"):
-            _split_target("nodotshere")
+            split_target("nodotshere")
 
     def test_empty_parts_raises(self):
-        from daglite.cli._shared import _split_target
-
         with pytest.raises(ValueError, match="Expected"):
-            _split_target(":attr")
+            split_target(":attr")
 
     def test_colon_split(self):
-        from daglite.cli._shared import _split_target
-
-        assert _split_target("mod.sub:func") == ("mod.sub", "func")
+        assert split_target("mod.sub:func") == ("mod.sub", "func")
 
     def test_dot_split(self):
-        from daglite.cli._shared import _split_target
-
-        assert _split_target("mod.sub.func") == ("mod.sub", "func")
+        assert split_target("mod.sub.func") == ("mod.sub", "func")
 
 
 class TestResolvedSignature:
-    """Tests for _resolved_signature."""
+    """Tests for resolved_signature."""
 
     def test_returns_signature_with_type_hints(self):
-        from daglite.cli._shared import _resolved_signature
         from tests.examples.workflows import math_workflow
 
-        sig = _resolved_signature(math_workflow)
+        sig = resolved_signature(math_workflow)
         assert "x" in sig.parameters
         assert sig.parameters["x"].annotation is int
 
     def test_returns_return_annotation(self):
-        from daglite.cli._shared import _resolved_signature
         from tests.examples.workflows import sync_workflow
 
-        sig = _resolved_signature(sync_workflow)
+        sig = resolved_signature(sync_workflow)
         assert sig.return_annotation is int
 
 
 class TestIsAsyncWorkflow:
-    """Tests for _is_async_workflow."""
+    """Tests for is_async_workflow."""
 
     def test_sync_workflow(self):
-        from daglite.cli._shared import _is_async_workflow
         from tests.examples.workflows import math_workflow
 
-        assert _is_async_workflow(math_workflow) is False
+        assert is_async_workflow(math_workflow) is False
 
     def test_async_workflow(self):
-        from daglite.cli._shared import _is_async_workflow
         from tests.examples.workflows import async_workflow
 
-        assert _is_async_workflow(async_workflow) is True
+        assert is_async_workflow(async_workflow) is True
 
 
 class TestValidateWorkflowArgs:
@@ -559,48 +534,41 @@ class TestCoreRunEdgeCases:
 
 
 class TestCliName:
-    """Tests for _cli_name."""
+    """Tests for cli_name."""
 
     def test_normal_argv0(self, monkeypatch):
-        from daglite.cli._shared import _cli_name
-
         monkeypatch.setattr("sys.argv", ["daglite", "list"])
-        assert _cli_name() == "daglite"
+        assert cli_name() == "daglite"
 
     def test_dunder_main(self, monkeypatch):
-        from daglite.cli._shared import _cli_name
-
         monkeypatch.setattr("sys.argv", ["/some/path/__main__.py"])
-        assert _cli_name() == "py -m daglite.cli"
+        assert cli_name() == "py -m daglite.cli"
 
 
 class TestEnsureCwdOnPath:
-    """Tests for _ensure_cwd_on_path."""
+    """Tests for ensure_cwd_on_path."""
 
     def test_inserts_cwd_when_missing(self, monkeypatch):
-        from daglite.cli._shared import _ensure_cwd_on_path
-
         cwd = str(Path.cwd())
         # Remove CWD from sys.path temporarily
         orig = sys.path[:]
         monkeypatch.setattr("sys.path", [p for p in orig if p != cwd])
-        _ensure_cwd_on_path()
+        ensure_cwd_on_path()
         assert cwd in sys.path
 
 
 class TestResolvedSignatureException:
-    """Test _resolved_signature when get_type_hints fails."""
+    """Test resolved_signature when get_type_hints fails."""
 
     def test_falls_back_on_type_hint_error(self, monkeypatch):
         import typing
 
-        from daglite.cli._shared import _resolved_signature
         from tests.examples.workflows import math_workflow
 
         monkeypatch.setattr(
             typing, "get_type_hints", lambda *a, **kw: (_ for _ in ()).throw(TypeError("boom"))
         )
-        sig = _resolved_signature(math_workflow)
+        sig = resolved_signature(math_workflow)
         # Should still return a signature, just without resolved hints
         assert "x" in sig.parameters
 
@@ -629,11 +597,9 @@ class TestDescribeArgPreview:
 
 
 class TestIterModulesUnder:
-    """Tests for _iter_modules_under."""
+    """Tests for iter_modules_under."""
 
     def test_walks_package(self):
-        from daglite.cli._shared import _iter_modules_under
-
-        modules = list(_iter_modules_under("tests.examples"))
+        modules = list(iter_modules_under("tests.examples"))
         assert "tests.examples" in modules
         assert any("workflows" in m for m in modules)
