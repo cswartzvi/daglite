@@ -37,26 +37,67 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 - [x] Dispatch inline, thread, and process events on one coordinator thread. Define the event envelope, serialization, overflow handling, and graceful draining, including async shutdown. [PR #99](https://github.com/cswartzvi/daglite/pull/99)
 - [x] Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [x] Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
-- [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
-- [x] Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and forwarded metadata. [PR #101](https://github.com/cswartzvi/daglite/pull/101)
+- [x] Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and forwarded metadata. Render bracketed task names literally in the bundled console. [PR #101](https://github.com/cswartzvi/daglite/pull/101)
 
 Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
 
+#### Catalog hooks PR — separate lifecycle events from logging
+
+- [ ] Give each lifecycle transition one producer. Let logging, progress and metrics subscribe independently. Keep synchronous policy hooks at the execution site and route notifications through the existing coordinator.
+- [ ] Add local `before_catalog_read`, `after_catalog_read` and `on_catalog_read_error` callbacks and their write equivalents. Identify the field, operation and partition where applicable. Report elapsed time on success or failure and preserve the original error.
+- [ ] Wrap the actual reader or writer. Start timing before partition discovery and report discovery separately from each lazy partition read. Reading an already loaded value emits no new read events.
+- [ ] Adapt callbacks to session events in the runtime. Keep the catalog usable on its own, without imports of tasks, sessions or backends.
+
+**Acceptance checks**
+
+- With two logging subscribers, each receives one start and one completion for a successful task. A failing observer cannot cause a second computation or write.
+- A failed discovery reports its duration and original error. Accessing one partition reads only that partition. A failed write reaches the caller with and without a session.
+
 ### 5. Backend contracts and process serialization
 
-- [ ] Add a shared conformance suite for inline, threads, and processes. Replace synthetic module registration with serialization at the process boundary.
-- [ ] Carry submission metadata through every backend. Document start methods, nested execution, pool ownership, worker loss, and cancellation capabilities.
+#### Parallel PR 1 — submission, task context and delivery
 
-Acceptance: spawn runs representative decorated and plain callables without changing their function identity. Unsupported values fail clearly. Nested calls do not hang a saturated pool, metadata identifies the actual execution backend and parent task, and worker failures leave sessions reusable. Cover Windows and macOS spawn and the supported Linux multiprocessing contexts.
+- [ ] Keep `start`, `submit`, `stop` and standard futures. Add a typed `submit_task(fn, /, *args, **kwargs)` that forwards all function keywords. Apply task backend preferences only to explicit sync submissions. Direct calls stay eager.
+- [ ] Allocate an invocation ID at dispatch. Carry the session, parent, actual backend, item index within the stage, stable task name and display label across the worker boundary. Give nested calls fresh IDs.
+- [ ] Restore caller context before each sync or async generator yield and re-enter task context on resume and close.
+- [ ] Keep retries, cache lookup and execution hooks with the worker. Have the coordinator record submission, delivery and cancellation by invocation ID, even for ignored futures. Drive progress from these outcomes independently of the event queue. Consider a relay future only if coordinator approval must precede result availability.
+- [ ] Add a shared inline, thread and process conformance suite. Serialize at the process boundary and remove synthetic module registration. Document pool ownership, start methods and cancellation guarantees. Resolve backend aliases before pool lookup. Default nested submissions to inline and reject unsafe re-entry into the same pool.
+
+**Acceptance checks**
+
+- Spawn runs decorated and plain functions without changing their identity. Test Windows and macOS spawn and supported Linux contexts. Unsupported inputs fail clearly. A nested call cannot deadlock a single-worker pool.
+- Distinguish a cache hit, cancellation before execution, a task error, a result that fails serialization and a lost worker. Verify session recovery. A blocked coordinator observer or dropped notification leaves result delivery and counts intact.
+- Logs between generator yields and after early exit carry the caller's context. Worker logs and hooks agree on the invocation and actual backend.
 
 ### 6. Parallel APIs and task lifecycle
 
-- [ ] Add bounded ordered and unordered iteration, multi-input mapping, constant keyword arguments, and typed captured calls. Keep sync submission and event-loop concurrency explicit. A strict zip mismatch in a stream may be discovered after earlier calls have run.
-- [ ] Keep the existing list-returning `map_tasks` and `gather_tasks` behavior available, including input truncation. Remove the ignored async backend argument at the cutover. Apply task backend preferences only to explicit sync submission.
-- [ ] Separate stable task names and display labels. Define workflow configuration, nested session ownership, generator closing, and task terminal outcomes. Remove misleading timeout options until their replacement has a defined guarantee.
-- [ ] Evaluate Loky in a separate PR if the conformance suite or workload measurements justify it.
+#### Parallel PR 2 — bounded, composable iterators
 
-Acceptance: large or lazy inputs stay within the in-flight limit even behind a slow first result. Early close and failures cancel queued work and clean up owned resources. Async cancellation and generator finalization restore context. Workflow configuration leaves the wrapped function's signature intact. Public typing checks exercise valid and invalid calls.
+- [ ] Add `stream_tasks(fn, inputs)` as a lazy iterator with optional context management. Support multiple inputs and constant keywords. Keep typed call capture optional. Start work on first pull. Yield one result per invocation.
+- [ ] Drive directly linked stages from the final consumer. Return eligible output before refilling. Move ready values into available downstream slots. Use a separate completion queue to wake the caller when any stage finishes. Workers receive values and never pull upstream iterators.
+- [ ] Bound each stage with `max_in_flight`. Count queued, running and completed results until handoff. Default to input order per stage, offer completion order and document when errors surface. Specify single-consumer ownership and the limits of blocking Python sources.
+- [ ] Keep a bare `break` resumable. On exhaustion, failure, explicit close or context exit, close the owned chain, release buffered results and attempt to cancel queued work. Running jobs may finish. Leave borrowed session pools usable and close standalone resources.
+
+**Acceptance checks**
+
+- Chain a four-slot thread reader into a two-slot process stage. At most six inputs are outstanding, including results held behind a slow first item. Pausing the consumer stops new reads.
+- Hold the second read until the caller receives the first output. The first output must still arrive. Separately, run a chain of ordinary transforms on a shared single-worker pool. Closing one chain leaves another usable.
+
+#### Parallel PR 3 — async iteration and eager helpers
+
+- [ ] Add `astream_tasks` with the same ordering and admission rules. Use `asyncio.create_task` within the window for coroutines. Offload blocking functions explicitly to threads or processes. Retain the underlying future when bridging to the loop so cancelling a wait does not imply a running job stopped.
+- [ ] Cancel and await owned children on `aclose()` or async context exit. At session exit, close remaining streams, join workers and completion callbacks, drain accepted events, then run final hooks.
+- [ ] Share bounded scheduling with `map_tasks` and `gather_tasks`. Preserve ordered lists, empty inputs, shortest-input truncation and per-call generator collection. Document that strict length checks can fail after work begins. Remove the ignored async backend argument at cutover.
+- [ ] Keep workflow settings separate from function arguments. Define nested session ownership and terminal outcomes. Remove misleading timeout options until guarantees are defined.
+
+**Acceptance checks**
+
+- Cancelling a mixed async and process chain restores context, leaves no owned asyncio tasks running and accounts for work that finishes later. A slow event handler can delay shutdown without stalling result delivery.
+- Exercise valid and invalid public calls with the supported type checkers. Keep workflow signatures intact. Teach ordered lists first, then streaming loops and independent submissions. Show `asyncio.TaskGroup` inside `async_session` for a few independent coroutines.
+
+#### Optional backend follow-up
+
+- [ ] Evaluate Loky in a separate PR if the conformance suite or workload measurements justify it.
 
 ### 7. Cache and incremental catalog writes
 
