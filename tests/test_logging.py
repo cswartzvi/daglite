@@ -12,7 +12,10 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from rich.console import Console
+from rich.logging import RichHandler
 
+from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite.logging import TaskContextFilter
@@ -24,6 +27,7 @@ from daglite.logging.plugin import CentralizedLoggingPlugin
 from daglite.logging.plugin import LifecycleLoggingPlugin
 from daglite.logging.plugin import _TaskLifecycleHooks
 from daglite.plugins.reporters import ProcessEventReporter
+from daglite.settings import DagliteSettings
 
 if TYPE_CHECKING:
     from daglite.tasks import TaskMetadata
@@ -311,3 +315,31 @@ def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: 
     assert text.count("Task 'work' - in a task") == 1
     assert text.count("Task 'work' - Starting task") == 1
     assert "Task 'work' - Task 'work'" not in text
+
+
+@task(name="load[{path}]", retries=1)
+def _log_path(path: str) -> str:
+    logging.getLogger("example.load").warning("file loaded")
+    return path
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+def test_bundled_console_renders_task_keys_literally(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    plugin = LifecycleLoggingPlugin()
+    handler = next(h for h in logging.getLogger().handlers if isinstance(h, RichHandler))
+    console = Console(record=True, width=200, force_terminal=False)
+    monkeypatch.setattr(handler, "console", console)
+    settings = DagliteSettings(max_backend_threads=1, max_parallel_processes=1, cache_store=None)
+    paths = ["/data.csv", "red"]
+
+    with session(backend=backend, plugins=plugin, settings=settings):
+        assert map_tasks(_log_path, paths) == paths
+
+    output = console.export_text()
+    for index, path in enumerate(paths):
+        prefix = f"Task 'load[{path}][{index}]' - "
+        assert output.count(prefix + "file loaded") == 1
+        assert output.count(prefix + "Starting task") == 1
