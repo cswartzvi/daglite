@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-_VALIDATOR_META_ATTR = "__daglite_catalog_validators__"
+VALIDATOR_META_ATTR = "__daglite_catalog_validators__"
 
 
 class CatalogValidatorInfo:
@@ -81,9 +81,9 @@ def catalog_validator(
 
     def decorator(func: Callable[..., None]) -> Callable[..., None]:
         # Stamp the validator metadata on the function (can be multiple validators per function).
-        existing: list[CatalogValidatorInfo] = getattr(func, _VALIDATOR_META_ATTR, [])
+        existing: list[CatalogValidatorInfo] = getattr(func, VALIDATOR_META_ATTR, [])
         info = CatalogValidatorInfo(field=field, requires=tuple(requires), func=func)
-        setattr(func, _VALIDATOR_META_ATTR, [*existing, info])
+        setattr(func, VALIDATOR_META_ATTR, [*existing, info])
         return func
 
     return decorator

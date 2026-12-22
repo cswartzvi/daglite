@@ -53,7 +53,7 @@ class TestTemplatePartitions:
         from daglite.catalog.fields import template
 
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr(template, "_fsspec_glob", lambda pattern: pytest.fail("discovery ran"))
+        monkeypatch.setattr(template, "fsspec_glob", lambda pattern: pytest.fail("discovery ran"))
 
         class Data(Catalog):
             parts: PartitionMap[str, tuple[int, str]] = partition_template_field(
@@ -404,11 +404,8 @@ class TestTemplatePartitions:
         assert not (tmp_path / "source").exists()
 
     def test_export_filename_collision_prevents_every_writer(self, tmp_path, monkeypatch):
-        from daglite.catalog.fields import fs
-
         monkeypatch.setattr(
-            fs,
-            "_partition_destination_identity",
+            "daglite.catalog.fields._partition.partition_destination_identity",
             lambda path: path if "://" in path else path.casefold(),
         )
         writes = []

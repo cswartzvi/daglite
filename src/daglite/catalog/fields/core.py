@@ -7,11 +7,9 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from typing import Any, TypeVar, overload
 
-from typing_extensions import override
-
 from daglite.catalog._base import BaseFieldSentinel
 from daglite.catalog._base import CatalogFieldInfo
-from daglite.catalog._context import CatalogContext
+from daglite.catalog._base import SubcatalogField
 from daglite.catalog._logging import instrument_call
 
 R = TypeVar("R")
@@ -123,40 +121,4 @@ def subcatalog_field(*, allow_save: bool = True) -> Any:
 
     The field annotation must be a `Catalog` subclass.
     """
-    return _SubcatalogField(allow_save=allow_save)
-
-
-class _SubcatalogField(BaseFieldSentinel):
-    """Sentinel for a nested catalog field that inherits the parent context directly."""
-
-    def __init__(self, *, allow_save: bool = True) -> None:
-        self._allow_save = allow_save
-
-    @override
-    def get_format_params(self, annotation: Any = None) -> frozenset[str]:
-        from daglite.catalog._base import Catalog  # deferred: avoids circular import
-
-        if (
-            annotation is not None
-            and isinstance(annotation, type)
-            and issubclass(annotation, Catalog)
-        ):
-            return annotation.__catalog_params__
-        return frozenset()
-
-    def resolve(self, name: str, annotation: Any) -> CatalogFieldInfo:
-        from daglite.catalog._base import Catalog  # deferred: avoids circular import
-
-        if not (isinstance(annotation, type) and issubclass(annotation, Catalog)):
-            raise TypeError(
-                f"Subcatalog field '{name}' requires a Catalog subclass annotation, "
-                f"got {annotation!r}."
-            )
-        catalog_cls = annotation
-        allow_save = self._allow_save
-
-        def reader(context: CatalogContext) -> Any:
-            # Pass both parameters and folder state explicitly when loading a child.
-            return catalog_cls._load(context, allow_save=allow_save)
-
-        return CatalogFieldInfo(reader=reader, allow_save=allow_save)
+    return SubcatalogField(allow_save=allow_save)

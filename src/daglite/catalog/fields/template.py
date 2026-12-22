@@ -13,10 +13,10 @@ from typing_extensions import override
 from daglite.catalog._context import CatalogContext
 from daglite.catalog._context import PathTemplate
 from daglite.catalog._context import is_absolute_path
+from daglite.catalog.fields._partition import PartitionField
+from daglite.catalog.fields._partition import fsspec_abspath
+from daglite.catalog.fields._partition import fsspec_glob
 from daglite.catalog.fields.fs import PartitionMap
-from daglite.catalog.fields.fs import _fsspec_abspath
-from daglite.catalog.fields.fs import _fsspec_glob
-from daglite.catalog.fields.fs import _PartitionField
 from daglite.catalog.formats._base import FileFormat
 
 _PartitionKey = str | int | tuple[str | int, ...]
@@ -229,7 +229,7 @@ class _TemplateCodec:
             prefix = folder + separator + prefix
         # Resolve only the fixed prefix before escaping it. Absolute-path resolution can add
         # literal braces from the working directory; only declared key fields remain unescaped.
-        prefix = _fsspec_abspath(prefix or ".")
+        prefix = fsspec_abspath(prefix or ".")
         separator = "" if prefix.endswith(("/", "\\")) else "/"
         template = _escape_literal(prefix) + separator + "".join(pieces)
         return _BoundTemplate(template, self, name)
@@ -304,10 +304,10 @@ class _BoundTemplate:
         return key
 
 
-class _TemplatePartitionField(_PartitionField):
+class _TemplatePartitionField(PartitionField):
     """Template identity and naming on the existing partition lifecycle."""
 
-    _constructor_name = "partition_template_field"
+    constructor_name = "partition_template_field"
 
     def __init__(
         self,
@@ -328,11 +328,11 @@ class _TemplatePartitionField(_PartitionField):
         return frozenset(self._codec.parameters)
 
     @override
-    def _path_spec(self, name: str) -> PathTemplate:
+    def path_spec(self, name: str) -> PathTemplate:
         return PathTemplate(self._codec.context_template, name)
 
     @override
-    def _read_map(
+    def read_map(
         self,
         context: CatalogContext,
         name: str,
@@ -342,7 +342,7 @@ class _TemplatePartitionField(_PartitionField):
         bound = self._codec.bind(context, name)
         paths: dict[_PartitionKey, str] = {}
         if reader is not None:
-            for path in _fsspec_glob(bound.pattern):
+            for path in fsspec_glob(bound.pattern):
                 key = bound.key_for_path(path)
                 if key is not None:
                     if key in paths:
@@ -356,7 +356,7 @@ class _TemplatePartitionField(_PartitionField):
         )
 
     @override
-    def _export_target(
+    def export_target(
         self,
         value: PartitionMap[Any, Any],
         context: CatalogContext,
