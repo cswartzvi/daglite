@@ -6,11 +6,11 @@
   },
   "formatters": {
     "rich_default": {
-      "class": "daglite.logging.config._TaskFormatter",
+      "class": "daglite.logging._config.TaskFormatter",
       "format": "%(message)s"
     },
     "file_detailed": {
-      "class": "daglite.logging.config._TaskFormatter",
+      "class": "daglite.logging._config.TaskFormatter",
       "format": "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d - %(message)s",
       "datefmt": "%Y-%m-%d %H:%M:%S"
     }

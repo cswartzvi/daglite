@@ -171,16 +171,16 @@ def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcesso
 
     Follows the same pattern as `engine._setup_plugin_system`.
     """
-    from daglite.logging.core import LOGGER_EVENT
-    from daglite.logging.plugin import _worker_log_receiver
+    from daglite.logging._worker import register_worker_log_receiver
     from daglite.plugins.events import EventProcessor
     from daglite.plugins.events import EventRegistry
     from daglite.plugins.manager import build_plugin_manager
 
     registry = EventRegistry()
     plugin_manager = build_plugin_manager(plugins, registry)
-    receiver = _worker_log_receiver(plugin for _, plugin in plugin_manager.list_name_plugin())
-    registry.register(LOGGER_EVENT, receiver._handle_log_event)
+    register_worker_log_receiver(
+        registry, (plugin for _, plugin in plugin_manager.list_name_plugin())
+    )
     event_processor = EventProcessor(registry)
     return plugin_manager, event_processor
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-class _TaskFormatter(logging.Formatter):
+class TaskFormatter(logging.Formatter):
     """Include the task key only when a task supplied one."""
 
     def formatMessage(self, record: logging.LogRecord) -> str:
@@ -25,7 +25,7 @@ class _TaskFormatter(logging.Formatter):
         return super().formatMessage(record)
 
 
-def _configure_lifecycle_logging(config: dict[str, Any] | None) -> None:
+def configure_lifecycle_logging(config: dict[str, Any] | None) -> None:
     """Apply the supplied logging configuration or the bundled CLI preset."""
     if config is None:
         with Path(__file__).with_name("logging.json").open(encoding="utf-8") as stream:

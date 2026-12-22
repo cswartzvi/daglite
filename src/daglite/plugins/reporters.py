@@ -13,7 +13,7 @@ from daglite._resolvers import resolve_task_metadata
 from daglite.plugins.events import PluginEvent
 
 logger = logging.getLogger(__name__)
-_TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
+TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
 
 
 class EventReporter(abc.ABC):
@@ -124,14 +124,14 @@ class ProcessEventReporter(EventReporter):
             logger.warning(
                 "Dropping event %r because the worker queue is full",
                 event_type,
-                extra={_TRANSPORT_DIAGNOSTIC: True},
+                extra={TRANSPORT_DIAGNOSTIC: True},
             )
         except Exception as e:
             logger.exception(
                 "Error reporting event %s: %s",
                 event_type,
                 e,
-                extra={_TRANSPORT_DIAGNOSTIC: True},
+                extra={TRANSPORT_DIAGNOSTIC: True},
             )
 
 
