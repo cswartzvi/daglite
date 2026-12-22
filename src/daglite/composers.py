@@ -142,9 +142,12 @@ def _ensure_task(func: Callable[..., Any], func_name: str) -> Any:
     If a plain callable is passed it is automatically wrapped with the default `@task` settings.
     Non-callable objects raise `TypeError`.
     """
-    from daglite.tasks import _BaseTask
+    from daglite.tasks import AsyncTask
+    from daglite.tasks import AsyncTaskStream
+    from daglite.tasks import SyncTask
+    from daglite.tasks import SyncTaskStream
 
-    if isinstance(func, _BaseTask):
+    if isinstance(func, (SyncTask, AsyncTask, SyncTaskStream, AsyncTaskStream)):
         return func
 
     if callable(func):

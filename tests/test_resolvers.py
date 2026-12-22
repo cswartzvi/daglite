@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daglite._resolvers import _resolve_from_chain
+from daglite import session
+from daglite._context import BackendContext
+from daglite._resolvers import resolve_backend
 from daglite._resolvers import resolve_cache_store
 from daglite.cache.store import CacheStore
 
@@ -30,11 +32,6 @@ class TestResolveCacheStore:
         assert isinstance(result, CacheStore)
 
 
-class TestFirstNonNone:
-    """Unit tests for helper branch behavior."""
-
-    def test_continues_when_value_is_none(self) -> None:
-        first = type("First", (), {"backend": None})()
-        second = type("Second", (), {"backend": "thread"})()
-
-        assert _resolve_from_chain("backend", first, second, default="inline") == "thread"
+def test_backend_without_override_inherits_session_backend() -> None:
+    with session(backend="thread"), BackendContext.from_session():
+        assert resolve_backend() == "thread"

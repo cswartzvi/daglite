@@ -38,7 +38,7 @@ class BaseContext:
     _token: Token[Self | None] | None = field(default=None, init=False, repr=False)
 
     @classmethod
-    def _get(cls) -> Self | None:
+    def get(cls) -> Self | None:
         """Returns the active context, or `None` if outside a session."""
         return cls.__var__.get()
 
@@ -164,7 +164,7 @@ class BackendContext(SerializableContext):
     @classmethod
     def from_session(cls, backend: str | None = None) -> Self:
         """Creates a `BackendContext` from the active session context."""
-        session = SessionContext._get()
+        session = SessionContext.get()
         return cls(
             backend=backend,
             cache_store=session.cache_store if session else None,

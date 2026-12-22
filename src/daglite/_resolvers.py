@@ -32,7 +32,7 @@ def resolve_task_metadata() -> TaskMetadata | None:
 
     Resolution order: ``TaskContext`` → ``BackendContext`` → ``SessionContext``.
     """
-    task_ctx = TaskContext._get()
+    task_ctx = TaskContext.get()
     return task_ctx.metadata if task_ctx is not None else None
 
 
@@ -48,7 +48,7 @@ def resolve_parent_id() -> UUID | None:
 
     Resolution order: ``TaskContext`` → ``BackendContext`` → ``SessionContext``.
     """
-    parent_ctx = TaskContext._get()
+    parent_ctx = TaskContext.get()
     parent_id = parent_ctx.metadata.id if parent_ctx is not None else None
     return parent_id
 
@@ -59,7 +59,7 @@ def resolve_map_index() -> int | None:
 
     Resolution order: ``SubmitContext``.
     """
-    submit_ctx = SubmitContext._get()
+    submit_ctx = SubmitContext.get()
     if submit_ctx is None:
         return None
     return submit_ctx.map_index
@@ -74,10 +74,10 @@ def resolve_backend() -> str:
     """
     from daglite.settings import get_global_settings
 
-    session_ctx = SessionContext._get()
+    session_ctx = SessionContext.get()
     return _resolve_from_chain(
         "backend",
-        BackendContext._get(),
+        BackendContext.get(),
         session_ctx,
         session_ctx.settings if session_ctx else None,
         get_global_settings(),
@@ -95,8 +95,8 @@ def resolve_plugin_manager() -> PluginManager:
 
     manager = _resolve_from_chain(
         "plugin_manager",
-        BackendContext._get(),
-        SessionContext._get(),
+        BackendContext.get(),
+        SessionContext.get(),
         default_factory=create_null_plugin_manager,
     )
     return task_plugin_manager(manager)
@@ -119,8 +119,8 @@ def resolve_event_reporter() -> EventReporter | None:
     """
     return _resolve_from_chain(
         "event_reporter",
-        BackendContext._get(),
-        SessionContext._get(),
+        BackendContext.get(),
+        SessionContext.get(),
         default=None,
     )
 
@@ -160,10 +160,10 @@ def resolve_cache_store(
         return CacheStore(cache_store)
 
     # Fall back to context chain.
-    session_ctx = SessionContext._get()
+    session_ctx = SessionContext.get()
     store: CacheStore | str | None = _resolve_from_chain(
         "cache_store",
-        BackendContext._get(),
+        BackendContext.get(),
         session_ctx,
         session_ctx.settings if session_ctx else None,
         get_global_settings(),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from os import _exit
 from queue import Queue
@@ -11,13 +12,11 @@ from typing import Any
 
 import pytest
 
-from daglite._context import SubmitContext
 from daglite._resolvers import resolve_event_reporter
-from daglite.backends.local import ProcessBackend
-from daglite.backends.local import _process_submit
-from daglite.backends.local import _ProcessSubmitContext
+from daglite._resolvers import resolve_map_index
 from daglite.backends.manager import BackendManager
 from daglite.session import session
+from daglite.settings import DagliteSettings
 
 
 @pytest.fixture(params=["inline", "thread", "process"])
@@ -60,23 +59,26 @@ class TestBackendSubmit:
             fut.result(timeout=10)
 
 
-class TestProcessSubmitHelpers:
-    """Direct tests for process helper wrappers that run in subprocesses in integration runs."""
+class TestProcessSubmission:
+    """Exercise the process backend through its submission interface."""
 
-    def test_process_submit_enters_submit_context(self) -> None:
-        def _read_map_index() -> int | None:
-            current = SubmitContext._get()
-            return current.map_index if current is not None else None
+    def test_submit_context_is_scoped_to_one_call(self) -> None:
+        with session(settings=DagliteSettings(max_parallel_processes=1)):
+            backend = BackendManager.get_active().get("process")
+            result = backend.submit(resolve_map_index, (), map_index=9)
+            assert result.result(timeout=10) == 9
+            assert backend.submit(resolve_map_index, ()).result(timeout=10) is None
+            assert resolve_map_index() is None
 
-        result = _process_submit(
-            _read_map_index,
-            (),
-            {},
-            _ProcessSubmitContext(map_index=9),
-        )
-
-        assert result == 9
-        assert SubmitContext._get() is None
+    def test_failed_call_restores_worker_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Use one inspectable worker so we can check its context outside the submission wrapper.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", lambda **kw: worker)
+            with session():
+                backend = BackendManager.get_active().get("process")
+                with pytest.raises(ValueError, match="kaboom"):
+                    backend.submit(_boom, (1,), map_index=9).result(timeout=10)
+                assert worker.submit(resolve_map_index).result(timeout=10) is None
 
     def test_failed_process_start_releases_registered_event_queue(
         self, monkeypatch: pytest.MonkeyPatch
@@ -97,9 +99,7 @@ class TestProcessSubmitHelpers:
             raise ValueError("cannot start worker pool")
 
         monkeypatch.setattr(
-            ProcessBackend,
-            "_determine_mp_context",
-            staticmethod(lambda: SimpleNamespace(Manager=TrackedManager)),
+            "multiprocessing.get_context", lambda method: SimpleNamespace(Manager=TrackedManager)
         )
         monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
 
