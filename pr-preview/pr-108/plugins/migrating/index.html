@@ -1624,8 +1624,7 @@
 </span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="go">(9, 1)</span>
 </span></code></pre></div>
 <p>Read the counter after session exit or in <code>@hook.after_session_end</code>, once accepted notifications have drained. Delivery is <a href="../creating/#delivery-and-shutdown">best effort</a>. Use the task result to confirm success. A cache hit has its own <code>cache_hit</code> phase.</p>
-<p>For the six former <code>daglite-logging-node-*</code> topics, use the <a href="../built-in/#migrating-logging-topics">topic-to-phase table</a>. For ordinary worker logs, replace the <code>daglite.logging</code> topic with a standard Python logging handler on the coordinator. Sessions <a href="../built-in/#worker-logging">forward process logs</a> automatically.</p>
-<p>Logs and lifecycle events arrive independently. To match a worker log to its task, compare the record's <code>daglite_task_id</code> with <code>str(event.task_id)</code>.</p>
+<p>For the six former <code>daglite-logging-node-*</code> topics, use the <a href="../built-in/#migrating-logging-topics">topic-to-phase table</a>. For ordinary worker logs, replace the <code>daglite.logging</code> topic with a standard Python logging handler on the coordinator. Sessions forward process logs automatically.</p>
 <h2 id="keep-hooks-that-need-live-objects">Keep hooks that need live objects<a class="headerlink" href="#keep-hooks-that-need-live-objects" title="Permanent link">&para;</a></h2>
 <p>Keep a task hook if it needs the actual result, exception, or cache value, or if it can prevent execution. See the <a href="../creating/#participate-in-execution">hook arguments</a> and <a href="../creating/#supply-task-hooks">worker setup</a>. You can keep <code>@hook_impl</code> and the original method name, or apply a named decorator to a method of your choice.</p>
 <table>

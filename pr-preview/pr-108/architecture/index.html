@@ -1531,9 +1531,10 @@
     Runtime --&gt; Cache["Computational cache"]
     Runtime --&gt; Parallel
     Runtime --&gt; Hooks["Synchronous Pluggy hooks"]
-    Runtime --&gt; Events["Events"]
-    Parallel --&gt; Events
-    Parallel --&gt; LoggingBridge["Worker log listener"]
+    Runtime --&gt; Transport["Session transport"]
+    Parallel --&gt; Transport
+    Transport --&gt; Events["Typed event dispatch"]
+    Transport --&gt; LoggingBridge["Worker log replay"]
     LoggingBridge --&gt; Logging
     Events --&gt; Lifecycle["Lifecycle logging plugin"]
     Lifecycle --&gt; Logging
@@ -1588,7 +1589,8 @@
 <p>Use a portable spawn baseline for process execution, with an explicit multiprocessing context where supported. Define stop and wait guarantees by backend. Cancelling queued work, ceasing to wait, and stopping work already running are distinct operations. A partially consumed stream should close its producer and release resources. Task context belongs to the work that resumes the generator and should be restored before yielding back to the caller.</p>
 <p>A workflow reuses an enclosing session by default. An explicit isolated session owns its own resources. Session options should be supplied separately from wrapped function arguments. Cleanup must cover partial initialization, cancellation, hook failure, and failure of another resource to stop. Track computation, persistence, and observation separately so an observer cannot trigger a retry of a successful computation.</p>
 <h2 id="events-hooks-and-logging">Events, hooks, and logging<a class="headerlink" href="#events-hooks-and-logging" title="Permanent link">&para;</a></h2>
-<p>One coordinator thread dispatches typed lifecycle events for each session. Event records carry schema, session, worker and timestamp information, plus task identity where available. Each process backend forwards ordinary Python logs on a separate bounded queue with its own listener. A busy log queue cannot displace a task event. Each producer's order is preserved within each queue. See <a href="../plugins/creating/#delivery-and-shutdown">delivery and shutdown</a> for limits and failure behavior.</p>
+<p>Each session has one coordinator thread for lifecycle events and forwarded worker logs. Each process backend sends both through a single FIFO queue. <code>_transport.py</code> owns the queues, serialization and delivery. <code>plugins/_events.py</code> dispatches typed events to subscribers. <code>logging/_worker.py</code> captures Python log records in workers and replays them on the coordinator.</p>
+<p>Event records carry the schema version, session ID, worker identity, timestamp and task ID where available. See <a href="../plugins/creating/#delivery-and-shutdown">delivery and shutdown</a> for ordering, limits and failure behavior.</p>
 <p>On graceful shutdown, close submissions, stop or join producers as appropriate, and wait for handlers to finish processing accepted events and logs before final reporting. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.</p>
 <p>User and library code can use <code>logging.getLogger(__name__)</code>. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Daglite’s bundled handlers use <code>TaskContextFilter</code> to fill missing task fields while preserving explicit values and forwarded metadata. Applications can attach the same filter to their own handlers.</p>
 <h2 id="computational-cache">Computational cache<a class="headerlink" href="#computational-cache" title="Permanent link">&para;</a></h2>
