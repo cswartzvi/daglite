@@ -41,17 +41,48 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 
 Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
 
-#### Catalog hooks PR — separate lifecycle events from logging
+#### Plugin PR 0 — plan the migration
 
-- [ ] Give each lifecycle transition one producer. Let logging, progress and metrics subscribe independently. Keep synchronous policy hooks at the execution site and route notifications through the existing coordinator.
-- [ ] Add local `before_catalog_read`, `after_catalog_read` and `on_catalog_read_error` callbacks and their write equivalents. Identify the field, operation and partition where applicable. Report elapsed time on success or failure and preserve the original error.
-- [ ] Wrap the actual reader or writer. Start timing before partition discovery and report discovery separately from each lazy partition read. Reading an already loaded value emits no new read events.
-- [ ] Adapt callbacks to session events in the runtime. Keep the catalog usable on its own, without imports of tasks, sessions or backends.
+- [x] Schedule the plugin changes before the parallel work in sections 5 and 6. Keep the existing queue, process transport and shutdown behavior as the baseline.
 
-**Acceptance checks**
+Daglite defines the lifecycle operations. Plugins use synchronous hooks to participate at the call site and typed events to observe them on the coordinator. Both use Pluggy. Keep the two event families fixed and leave application-specific hooks to applications.
 
-- With two logging subscribers, each receives one start and one completion for a successful task. A failing observer cannot cause a second computation or write.
-- A failed discovery reports its duration and original error. Accessing one partition reads only that partition. A failed write reaches the caller with and without a session.
+#### Plugin PR 1 — decorators and dispatch
+
+- [ ] Expose `hook` and `event` from `daglite.plugins`. Build separate Pluggy namespaces from the same named plugin registrations. Preserve `@hook_impl` and the current event registry during migration.
+- [ ] Map the session hooks to `before_session_start` and `after_session_end`. Map the task hooks to `before_task`, `after_task`, `on_task_error`, `before_retry`, `after_retry`, `on_cache_hit` and `on_task_yield`. Preserve argument subsets, worker reconstruction and hook tracing.
+- [ ] Route `@event.task` and `@event.catalog` on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.
+
+With subscribers A, B and C registered in that order, C still runs when B raises. A failing synchronous hook reaches the caller. Coordinator-only state stays out of process worker configuration.
+
+#### Plugin PR 2 — task events and lifecycle logging
+
+- [ ] **Independent fix before sign-off.** When `gather_tasks` fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.
+- [ ] Give each execution transition one runtime producer. Publish immutable `TaskEvent` records for `started`, `retrying`, `retry_finished`, `completed`, `failed`, `cache_hit`, `cancelled` and `closed`. Keep per-item yields local. Track result delivery separately in parallel PR 1.
+- [ ] Make lifecycle logging a subscriber. Remove its worker component and six logging-specific topics. Keep session hooks and the single receiver for ordinary process logs.
+
+An independent subscriber sees one sequence with zero, one or two lifecycle loggers. Check cache hits, retry ordering, errors, cancellation and early generator close across sync and async execution. Observer failures never repeat a computation.
+
+#### Plugin PR 3 — retire arbitrary event publication
+
+- [ ] Connect the processor directly to the typed dispatcher and private log receiver. Remove `EventRegistry`, `register_event_handlers`, public topic publication, the hook `reporter` argument and the unused remote reporter.
+- [ ] Document the breaking changes, map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.
+
+Retest queue overflow, invalid messages, worker loss, log replay and draining accepted events before final reporting.
+
+#### Plugin PR 4 — standalone catalog instrumentation
+
+This work can proceed alongside plugin PRs 1–3.
+
+- [ ] Use private callbacks around actual discovery, reads and writes. Time discovery from before listing or globbing. Preserve field and partition identity, partial saves and original errors. Keep the catalog independent of tasks, sessions and backends.
+- [ ] Isolate standalone logging from the I/O result. Check that a broken log handler cannot repeat a successful append, cached reads emit nothing and failed preflight emits no writes.
+
+#### Plugin PR 5 — catalog events in sessions
+
+Depends on plugin PRs 3 and 4.
+
+- [ ] Bind the catalog callbacks at I/O time. Publish one `CatalogEvent` per transition using actions `discover`, `read` and `write` and phases `started`, `completed` and `failed`. Include an operation ID, duration on completion or failure and available task and session identity.
+- [ ] Test lazy reads across sessions, discovery failure, partition exports and worker execution. Verify that `log=False` leaves other subscribers active, observers cannot trigger a second write, and the base plugin API imports without the catalog extra.
 
 ### 5. Backend contracts and process serialization
 
@@ -121,6 +152,7 @@ Acceptance: concurrent cache readers see complete entries and custom stores reco
 | --- | --- |
 | `load_dataset()`, `save_dataset()`, task dataset options, session `dataset_store`, and `DAGLITE_DATASET_STORE` | Load and save through a catalog, with explicit paths, selection, and error handling. |
 | Custom dataset classes, stores, drivers, format entry points, and dataset hooks | Use catalog readers and writers, format adapters, and catalog lifecycle callbacks. Move computational cache extensions to the cache store contract. |
+| Hook reporters and `register_event_handlers()` | Use `@hook` methods for local decisions and `@event.task` or `@event.catalog` for coordinator observations. Application-defined topics will have no direct replacement. |
 | Dataset path templates and task name templates | Use catalog path templates for persistence and keep task display labels distinct from the stable task name. |
 | `daglite.logging.get_logger()` | Use `logging.getLogger(__name__)`. Add `TaskContextFilter()` to application handlers that need task fields. Use the `daglite.tasks` logger for the bundled task output in the CLI. |
 | Ignored `gather_tasks(backend=...)`, `@task(timeout=...)`, and `max_timeout_workers` | Use event-loop concurrency for async gathering. Expose deadline or cancellation options only with documented guarantees. |
