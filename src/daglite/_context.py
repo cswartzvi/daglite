@@ -16,16 +16,16 @@ from typing_extensions import Self, override
 
 if TYPE_CHECKING:
     from daglite.cache.store import CacheStore
-    from daglite.plugins.events import EventProcessor
+    from daglite.plugins._events import EventProcessor
+    from daglite.plugins._events import TaskPublisher
     from daglite.plugins.manager import PluginManager
-    from daglite.plugins.reporters import EventReporter
     from daglite.settings import DagliteSettings
     from daglite.tasks import TaskMetadata
 else:
     CacheStore = Any
     PluginManager = Any
     EventProcessor = Any
-    EventReporter = Any
+    TaskPublisher = Any
     DagliteSettings = Any
     TaskMetadata = Any
 
@@ -89,8 +89,11 @@ class SessionContext(BaseContext):
     plugin_manager: PluginManager
     """Pluggy plugin manager for the session."""
 
-    event_reporter: EventReporter
-    """A reporter for sending events to the event processor."""
+    _event_processor: EventProcessor = field(repr=False)
+    """Coordinator consumer owned by this session."""
+
+    _task_publisher: TaskPublisher | None = field(repr=False)
+    """Local task event destination when this session has subscribers."""
 
     session_id: UUID = field(default_factory=uuid4)
     """Unique identifier for this session."""
@@ -103,9 +106,6 @@ class SessionContext(BaseContext):
 
     settings: DagliteSettings = field(default_factory=lambda: DagliteSettings())
     """Settings snapshot for the session."""
-
-    event_processor: EventProcessor | None = None
-    """Processor for handling events; set to `None` on backend workers."""
 
     timestamp: float = field(default_factory=time.time)
     """Unix timestamp when the context was created."""
@@ -158,8 +158,8 @@ class BackendContext(SerializableContext):
     plugin_manager: PluginManager | None = None
     """Pluggy plugin manager for the session, or `None` outside a session."""
 
-    event_reporter: EventReporter | None = None
-    """A reporter for sending events to the event processor, or `None` outside a session."""
+    _task_publisher: TaskPublisher | None = field(default=None, repr=False)
+    """Process workers supply their own destination instead of serializing the coordinator."""
 
     cache_store: CacheStore | None = None
     """A cache store override for this task, or `None` to inherit from the session."""
@@ -171,7 +171,7 @@ class BackendContext(SerializableContext):
         return cls(
             backend=backend,
             cache_store=session.cache_store if session else None,
-            event_reporter=session.event_reporter if session else None,
+            _task_publisher=session._task_publisher if session else None,
             plugin_manager=session.plugin_manager if session else None,
         )
 
@@ -193,9 +193,6 @@ class BackendContext(SerializableContext):
 
         data = super().to_dict()
 
-        # The event reporter depends on the execution context.
-        data.pop("event_reporter", None)
-
         # Dehydrate the plugin manager to a serialized representation.
         if self.plugin_manager is not None:
             data["plugin_manager"] = serialize_plugin_manager(self.plugin_manager)
@@ -208,18 +205,9 @@ class BackendContext(SerializableContext):
 
     @override
     @classmethod
-    def from_dict(
-        cls,
-        data: dict[str, Any],
-        *,
-        event_reporter: EventReporter | None = None,
-        **kwargs: Any,
-    ) -> Self:
+    def from_dict(cls, data: dict[str, Any], **kwargs: Any) -> Self:
         from daglite.cache.store import CacheStore as _CacheStore
         from daglite.plugins.manager import deserialize_plugin_manager
-
-        # The worker supplies its own event reporter.
-        data["event_reporter"] = event_reporter
 
         # Rehydrate the plugin manager from serialized representation.
         if "plugin_manager" in data and isinstance(data["plugin_manager"], dict):
@@ -229,4 +217,4 @@ class BackendContext(SerializableContext):
         if isinstance(data.get("cache_store"), str):
             data["cache_store"] = _CacheStore(data["cache_store"])
 
-        return super().from_dict(data)
+        return super().from_dict(data, **kwargs)

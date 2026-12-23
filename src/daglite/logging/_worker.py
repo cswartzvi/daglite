@@ -2,16 +2,13 @@
 
 import logging
 import threading
-from collections.abc import Hashable
+from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from daglite.logging.core import LOGGER_EVENT
 from daglite.logging.core import TaskContextFilter
-from daglite.plugins.events import EventRegistry
-from daglite.plugins.reporters import TRANSPORT_DIAGNOSTIC
-from daglite.plugins.reporters import EventReporter
+from daglite.plugins._events import TRANSPORT_DIAGNOSTIC
 
 
 class CentralizedLoggingPlugin:
@@ -28,25 +25,24 @@ class CentralizedLoggingPlugin:
     def __init__(self, level: int = logging.WARNING):
         self._level = level
 
-    def _handle_log_event(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
-        """Replay one worker record through the coordinator's logging configuration."""
-        record = logging.makeLogRecord(event_data)
+
+def _minimum_log_level(plugins: Iterable[object]) -> int:
+    levels = (plugin._level for plugin in plugins if isinstance(plugin, CentralizedLoggingPlugin))
+    return min(levels, default=logging.NOTSET)
+
+
+def worker_log_receiver(plugins: Iterable[object]) -> Callable[[dict[str, Any]], None]:
+    """Replay worker records through coordinator logging, even without a logging plugin."""
+    minimum = _minimum_log_level(plugins)
+
+    def replay(fields: dict[str, Any]) -> None:
+        record = logging.makeLogRecord(fields)
         logger = logging.getLogger(record.name)
-        if record.levelno >= self._level and logger.isEnabledFor(record.levelno):
+        if record.levelno >= minimum and logger.isEnabledFor(record.levelno):
             record._daglite_already_forwarded = True  # type: ignore[attr-defined]
             logger.handle(record)
 
-
-def _worker_log_receiver(plugins: Iterable[object]) -> CentralizedLoggingPlugin:
-    """Select one log receiver, honoring the lowest requested plugin threshold."""
-    receivers = (plugin for plugin in plugins if isinstance(plugin, CentralizedLoggingPlugin))
-    receiver = min(receivers, key=lambda plugin: plugin._level, default=None)
-    return receiver if receiver is not None else CentralizedLoggingPlugin(level=logging.NOTSET)
-
-
-def register_worker_log_receiver(registry: EventRegistry, plugins: Iterable[object]) -> None:
-    """Register one receiver at the lowest configured threshold."""
-    registry.register(LOGGER_EVENT, _worker_log_receiver(plugins)._handle_log_event)
+    return replay
 
 
 @dataclass(frozen=True)
@@ -59,7 +55,7 @@ class WorkerLogLevels:
 
 def snapshot_worker_log_levels(plugins: Iterable[object]) -> WorkerLogLevels:
     """Capture logger settings and the coordinator threshold for process workers."""
-    minimum = _worker_log_receiver(plugins)._level
+    minimum = _minimum_log_level(plugins)
     root = logging.getLogger()
     return WorkerLogLevels(
         root=root.level,
@@ -73,12 +69,14 @@ def snapshot_worker_log_levels(plugins: Iterable[object]) -> WorkerLogLevels:
     )
 
 
-def install_worker_log_forwarding(reporter: EventReporter, levels: WorkerLogLevels) -> None:
+def install_worker_log_forwarding(
+    send_log: Callable[[dict[str, Any]], None], levels: WorkerLogLevels
+) -> None:
     """Route process worker loggers to the coordinator from worker startup."""
     root = logging.getLogger()
     root.filters.clear()
     logging.basicConfig(
-        level=levels.root, handlers=[ReporterHandler(reporter, minimum=levels.minimum)], force=True
+        level=levels.root, handlers=[WorkerLogHandler(send_log, minimum=levels.minimum)], force=True
     )
     # A fork can inherit named file handlers and non-propagating loggers.
     for logger in root.manager.loggerDict.copy().values():
@@ -95,30 +93,20 @@ def install_worker_log_forwarding(reporter: EventReporter, levels: WorkerLogLeve
     logging.disable(levels.disabled_through)
 
 
-class ReporterHandler(logging.Handler):
-    """Send process worker log records through the event reporter."""
+class WorkerLogHandler(logging.Handler):
+    """Send process worker log records to the coordinator."""
 
-    def __init__(self, reporter: EventReporter, *, minimum: int = logging.NOTSET):
-        """
-        Initialize handler with event reporter.
-
-        Args:
-            reporter: PluginEvent reporter for sending logs to coordinator
-            minimum: Minimum severity accepted by the coordinator's log receiver.
-        """
+    def __init__(
+        self, send_log: Callable[[dict[str, Any]], None], *, minimum: int = logging.NOTSET
+    ) -> None:
         super().__init__()
         self.addFilter(TaskContextFilter())
-        self._reporter = reporter
+        self._send_log = send_log
         self._minimum = minimum
         self._emitting = threading.local()
 
     def emit(self, record: logging.LogRecord) -> None:
-        """
-        Emit a log record by sending it via the reporter system.
-
-        Args:
-            record: Log record to emit
-        """
+        """Render messages and exceptions before crossing the process boundary."""
         # Skip records that were already forwarded (re-emitted by coordinator)
         if getattr(record, "_daglite_already_forwarded", False):
             return
@@ -128,7 +116,7 @@ class ReporterHandler(logging.Handler):
             fallback = logging.lastResort
             if (
                 fallback is not None
-                and not isinstance(fallback, ReporterHandler)
+                and not isinstance(fallback, WorkerLogHandler)
                 and record.levelno >= fallback.level
             ):
                 fallback.handle(record)
@@ -146,8 +134,8 @@ class ReporterHandler(logging.Handler):
             if record.exc_info and not record.exc_text:
                 payload["exc_text"] = logging.Formatter().formatException(record.exc_info)
             payload["exc_info"] = None
-            self._reporter.report(LOGGER_EVENT, payload)
-        except Exception:  # pragma: no cover
+            self._send_log(payload)
+        except Exception:
             self.handleError(record)
         finally:
             self._emitting.active = False

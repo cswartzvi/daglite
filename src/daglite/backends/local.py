@@ -19,8 +19,8 @@ from typing_extensions import override
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite.backends.base import Backend
+from daglite.plugins._events import EVENT_QUEUE_SIZE
 from daglite.plugins._worker import WorkerPluginError
-from daglite.plugins.events import EVENT_QUEUE_SIZE
 
 if TYPE_CHECKING:
     from daglite.logging._worker import WorkerLogLevels
@@ -146,16 +146,16 @@ class ProcessBackend(Backend):
             queue_manager = cleanup.enter_context(self._mp_context.Manager())
             event_queue = queue_manager.Queue(maxsize=EVENT_QUEUE_SIZE)
 
-            event_processor = self._session.event_processor
-            if event_processor is not None:  # pragma: no branch
-                source_id = event_processor.add_source(event_queue)
-                cleanup.callback(event_processor.remove_source, source_id)
+            event_processor = self._session._event_processor
+            source_id = event_processor.add_source(event_queue)
+            cleanup.callback(event_processor.remove_source, source_id)
 
             payload = _ProcessPayload(
                 context_data=context_data,
                 event_queue=event_queue,
-                session_id=self._session.session_id,
-                task_events=event_processor is not None and event_processor.has_task_observers,
+                task_session_id=self._session.session_id
+                if event_processor.has_task_observers
+                else None,
                 log_levels=log_levels,
             )
 
@@ -198,8 +198,7 @@ class _ProcessPayload:
 
     context_data: dict[str, Any]
     event_queue: Any
-    session_id: UUID
-    task_events: bool
+    task_session_id: UUID | None
     log_levels: WorkerLogLevels
 
 
@@ -233,15 +232,19 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     cache).
     """
     from daglite.logging._worker import install_worker_log_forwarding
-    from daglite.plugins.reporters import ProcessEventReporter
+    from daglite.plugins._events import TaskPublisher
+    from daglite.plugins._events import WorkerTransport
 
-    event_reporter = ProcessEventReporter(
-        payload.event_queue, session_id=payload.session_id, task_events=payload.task_events
+    transport = WorkerTransport(payload.event_queue)
+    install_worker_log_forwarding(transport.send_log, payload.log_levels)
+    publisher = (
+        TaskPublisher(payload.task_session_id, transport.send_event)
+        if payload.task_session_id is not None
+        else None
     )
-    install_worker_log_forwarding(event_reporter, payload.log_levels)
 
     try:
-        ctx = BackendContext.from_dict(payload.context_data, event_reporter=event_reporter)
+        ctx = BackendContext.from_dict(payload.context_data, _task_publisher=publisher)
     except WorkerPluginError as exc:
         # ProcessPoolExecutor masks initializer exceptions as BrokenProcessPool.
         # Report the named error through the task future before invoking the callable.

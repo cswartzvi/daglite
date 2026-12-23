@@ -5,8 +5,6 @@ from uuid import UUID
 
 from daglite._resolvers import resolve_task_metadata
 
-LOGGER_EVENT = "daglite.logging"  # Event name for log records sent via reporter
-
 TASK_EXTRA_ID = "daglite_task_id"  # LogRecord extra field for task ID
 TASK_EXTRA_NAME = "daglite_task_name"  # LogRecord extra field for task name
 TASK_EXTRA_KEY = "daglite_task_key"  # LogRecord extra field for task key (name + map index)

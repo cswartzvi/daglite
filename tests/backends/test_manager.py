@@ -184,21 +184,20 @@ class TestBackendManager:
             running = pool.submit(run_session)
             try:
                 mgr, ctx = ready.result(timeout=5)
-                assert ctx.event_processor is not None
                 stopping = pool.submit(mgr.stop)
                 assert stopping_backend.wait(timeout=5)
                 exit_session.set()
                 assert leaving_session.wait(timeout=5)
                 with pytest.raises(FutureTimeout):
                     running.result(timeout=0.25)
-                assert ctx.event_processor._thread is not None
-                assert ctx.event_processor._thread.is_alive()
+                assert ctx._event_processor._thread is not None
+                assert ctx._event_processor._thread.is_alive()
             finally:
                 exit_session.set()
                 finish_shutdown.set()
             stopping.result(timeout=5)
             running.result(timeout=5)
-            assert ctx.event_processor._thread is None
+            assert ctx._event_processor._thread is None
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:

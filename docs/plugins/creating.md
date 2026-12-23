@@ -1,5 +1,7 @@
 # Creating Plugins
 
+Use a hook to participate in execution or an event to observe it on the coordinator. If your plugin used the topic registry or a `reporter` argument, see [Migrating Plugins](migrating.md).
+
 ## Register plugins
 
 Use `register_plugins(...)` to set defaults for subsequent sessions, or pass `plugins=...` to `session()` or `async_session()` for one session. Register each plugin instance once. Daglite keeps the registered instance for session hooks and coordinator event handlers.
@@ -49,7 +51,7 @@ Write ordinary synchronous instance methods, even for async tasks. Include only 
 | `@hook.on_cache_hit` | `metadata, key, value` | Before returning a cached value, skipping execution hooks |
 | `@hook.on_task_yield` | `metadata, index` | Before each yield, starting at index 0 |
 
-Session hooks run on the caller. Task hooks run where the task runs and can see live Python objects. Durations are in seconds. Existing `@hook_impl` methods keep their original names and signatures.
+Session hooks run on the caller. Task hooks run where the task runs and can see live Python objects. Durations are in seconds. Existing `@hook_impl` methods can keep their original names. Remove the obsolete `reporter` argument from their signatures.
 
 ## Supply task hooks
 
@@ -106,12 +108,12 @@ Daglite uses a separate Pluggy namespace to call subscribers in plugin registrat
 
 Read the collected events after the session exits. A task can return before its subscribers finish. A worker can also complete a computation and fail to serialize its result. Use the task call or future to determine whether the caller received the result. If `gather_tasks` fails or is cancelled, it cancels and awaits its unfinished children before propagating the original error.
 
-## Existing event handlers
+## Delivery and shutdown
 
-Use `register_event_handlers(registry)` to register coordinator callbacks. A task hook can call its `reporter.report(event_type, data)` to publish a notification. One coordinator thread runs these callbacks for inline, thread, and process producers. Events from an individual producer retain publication order. Events from separate producers can interleave.
+One coordinator thread handles lifecycle events and replays [process logs](built-in.md#worker-logging). Each producer's notifications retain their order. Notifications from different producers can interleave.
 
 Publishing queues the event and lets the producer continue. Session shutdown closes backend submissions, stops the workers, and waits for accepted handlers to finish before calling `after_session_end`. An async session keeps the event loop running while it waits and finishes cleanup before propagating cancellation. Use a synchronous hook when a caller needs a decision before continuing.
 
-The coordinator queue and each process backend's event queue hold up to 1,024 pending events. If a queue is full, Daglite logs the drop and discards the incoming notification. Process transport diagnostics are logged locally on the worker. A handler exception is logged and other handlers can continue. Treat payload values as read-only after publishing.
+The coordinator queue and each process backend's queue hold up to 1,024 pending notifications each. If a queue is full, Daglite logs the drop and discards the incoming notification. Process transport diagnostics stay on the worker.
 
-Local process workers send a serialized envelope with an event identifier, schema version, timestamp, process and thread identity, and session and task IDs where available. The process transport uses Python pickle between trusted local processes. An unserializable event is logged at publication. If a worker exits abruptly, events already accepted by the queue remain available for dispatch. An event still in transit may be lost.
+Daglite uses Python pickle between trusted local processes. Workers log serialization failures locally. If a worker exits abruptly, notifications already accepted by the queue remain available for dispatch. A notification still in transit may be lost.

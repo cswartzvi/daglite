@@ -6,6 +6,7 @@ import inspect
 import logging
 from asyncio import CancelledError
 from collections.abc import Callable
+from collections.abc import Container
 from contextlib import suppress
 from functools import wraps
 from typing import Any, TypeVar, overload
@@ -61,6 +62,15 @@ class _HookImpl:
 hook_impl = _HookImpl()
 
 
+def reject_reporter(name: str, parameters: Container[str]) -> None:
+    """Diagnose the removed argument even when Pluggy would ignore it."""
+    if "reporter" in parameters:
+        raise TypeError(
+            f"{name} requests the removed 'reporter' hook argument. "
+            "Remove it and use @event.task on the coordinator to observe task events."
+        )
+
+
 def _parameters(method: Callable[..., Any]) -> tuple[str, ...]:
     if (
         inspect.iscoroutinefunction(method)
@@ -72,6 +82,7 @@ def _parameters(method: Callable[..., Any]) -> tuple[str, ...]:
     # Pluggy supplies only required positional parameters. Reject parameters
     # it would silently omit before registering a partially working plugin.
     parameters = inspect.signature(method).parameters
+    reject_reporter(_method_name(method), parameters)
     if next(iter(parameters), None) != "self":
         raise TypeError(f"{_method_name(method)} must be an instance method with self first")
     for param in parameters.values():
@@ -89,8 +100,7 @@ class _NamedHook:
         self.spec = spec
 
     def __call__(self, method: _F) -> _F:
-        if "reporter" in _parameters(method):
-            raise TypeError(f"{_method_name(method)} cannot request reporter through @hook")
+        _parameters(method)
         return hook_impl(method, specname=self.spec)
 
 

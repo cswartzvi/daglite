@@ -4,7 +4,6 @@ from typing import Any
 from uuid import UUID
 
 from daglite.plugins.hooks.markers import hook_spec
-from daglite.plugins.reporters import EventReporter
 from daglite.tasks import TaskMetadata
 
 
@@ -42,13 +41,12 @@ class WorkerSideNodeSpecs:
     """Hook specifications for node-level execution events on the **backend worker**."""
 
     @hook_spec
-    def before_node_execute(self, metadata: TaskMetadata, reporter: EventReporter | None) -> None:
+    def before_node_execute(self, metadata: TaskMetadata) -> None:
         """
         Called before a node begins execution.
 
         Args:
             metadata: Metadata for the node to be executed.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -57,7 +55,6 @@ class WorkerSideNodeSpecs:
         metadata: TaskMetadata,
         result: Any,
         duration: float,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called after a node completes execution successfully.
@@ -66,7 +63,6 @@ class WorkerSideNodeSpecs:
             metadata: Metadata for the executed node.
             result: Result produced by the node execution.
             duration: Time taken to execute in seconds.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -75,7 +71,6 @@ class WorkerSideNodeSpecs:
         metadata: TaskMetadata,
         error: Exception,
         duration: float,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called when a node execution fails.
@@ -84,7 +79,6 @@ class WorkerSideNodeSpecs:
             metadata: Metadata for the executed node.
             error: The exception that was raised.
             duration: Time taken before failure in seconds.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -92,7 +86,6 @@ class WorkerSideNodeSpecs:
         self,
         metadata: TaskMetadata,
         index: int,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called each time a generator task yields an item.
@@ -100,7 +93,6 @@ class WorkerSideNodeSpecs:
         Args:
             metadata: Metadata for the streaming task.
             index: Zero-based index of the yielded item.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -109,7 +101,6 @@ class WorkerSideNodeSpecs:
         metadata: TaskMetadata,
         attempt: int,
         error: Exception,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called before retrying a failed node execution.
@@ -118,7 +109,6 @@ class WorkerSideNodeSpecs:
             metadata: Metadata for the node to be retried.
             attempt: Retry number (1-indexed, so attempt=1 is the first retry).
             error: The exception that caused the previous attempt to fail.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -127,7 +117,6 @@ class WorkerSideNodeSpecs:
         metadata: TaskMetadata,
         attempt: int,
         succeeded: bool,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called after a retry attempt completes.
@@ -136,7 +125,6 @@ class WorkerSideNodeSpecs:
             metadata: Metadata for the retried node.
             attempt: Retry number (1-indexed).
             succeeded: True if this retry attempt succeeded, False if it failed.
-            reporter: Optional event reporter for this execution context.
         """
 
     @hook_spec
@@ -145,7 +133,6 @@ class WorkerSideNodeSpecs:
         metadata: TaskMetadata,
         key: str,
         value: Any,
-        reporter: EventReporter | None,
     ) -> None:
         """
         Called when a cached result is used instead of executing the node.
@@ -154,5 +141,4 @@ class WorkerSideNodeSpecs:
             metadata: Metadata for the node.
             key: Cache key that was looked up.
             value: Cached result that was returned.
-            reporter: Optional event reporter.
         """

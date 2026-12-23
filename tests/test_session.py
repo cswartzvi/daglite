@@ -15,23 +15,23 @@ from daglite._context import SessionContext
 from daglite.backends.manager import BackendManager
 from daglite.cache.store import CacheStore
 from daglite.exceptions import BackendError
-from daglite.plugins.events import EventProcessor
-from daglite.plugins.hooks.markers import hook_impl
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
+from daglite.plugins import hook
+from daglite.plugins._events import EventProcessor
 from daglite.session import async_session
 from daglite.session import session
 from daglite.settings import DagliteSettings
 
-from .examples.plugins import SerializablePlugin
 from .examples.tasks import add
 from .examples.tasks import async_add
 
 
-class _FailingSessionHook(SerializablePlugin):
+class _FailingSessionHook:
     def __init__(self, fail_at: str) -> None:
-        super().__init__()
         self.fail_at = fail_at
 
-    @hook_impl
+    @hook.before_session_start
     def before_session_start(self) -> None:
         ctx = SessionContext.get()
         assert ctx is not None
@@ -41,7 +41,7 @@ class _FailingSessionHook(SerializablePlugin):
         if self.fail_at == "startup":
             raise RuntimeError("startup hook failed")
 
-    @hook_impl
+    @hook.after_session_end
     def after_session_end(self) -> None:
         if self.fail_at == "shutdown":
             raise RuntimeError("shutdown hook failed")
@@ -74,23 +74,23 @@ class TestSessionLifecycle:
         entered, release = Event(), Event()
         order: list[str] = []
 
-        class Observer(SerializablePlugin):
-            def register_event_handlers(self, registry) -> None:
-                registry.register("work", self.handle)
-
-            def handle(self, _event_type, _data) -> None:
+        class Observer:
+            @event.task
+            def handle(self, event: TaskEvent) -> None:
+                if event.phase != "completed":
+                    return
                 order.append("start")
                 entered.set()
                 assert release.wait(timeout=5)
                 order.append("finish")
 
-            @hook_impl
+            @hook.after_session_end
             def after_session_end(self) -> None:
                 order.append("report")
 
         def run() -> None:
-            with session(plugins=[Observer()]) as ctx:
-                ctx.event_reporter.report("work", {})
+            with session(plugins=Observer()):
+                assert add(1, 2) == 3
 
         with ThreadPoolExecutor(max_workers=1) as callers:
             finished = callers.submit(run)
@@ -113,8 +113,7 @@ class TestSessionLifecycle:
                 with session(plugins=plugin):
                     assert fail_at == "shutdown"
 
-            event_processor = plugin.context.event_processor
-            assert event_processor is not None
+            event_processor = plugin.context._event_processor
             try:
                 assert event_processor._thread is None
                 assert not plugin.backend._started
@@ -147,8 +146,7 @@ class TestSessionLifecycle:
                 with session():
                     pytest.fail("Session entered after failed startup")
 
-            event_processor = contexts[0].event_processor
-            assert event_processor is not None
+            event_processor = contexts[0]._event_processor
             try:
                 assert event_processor._thread is None
                 assert SessionContext.get() is outer
@@ -168,9 +166,7 @@ class TestSessionLifecycle:
                     raise ValueError("workflow failed")
             finally:
                 plugin.manager.stop()
-                processor = plugin.context.event_processor
-                if processor is not None:
-                    processor.stop()
+                plugin.context._event_processor.stop()
 
         logger = logging.getLogger("daglite.session")
         logger.addHandler(caplog.handler)
@@ -187,16 +183,27 @@ class TestSessionAttributes:
 
     def test_event_processor_started(self) -> None:
         with session() as ctx:
-            assert ctx.event_processor is not None
+            assert ctx._event_processor._thread is not None
+            assert ctx._event_processor._thread.is_alive()
 
     def test_plugin_manager_created(self) -> None:
         with session() as ctx:
             assert ctx.plugin_manager is not None
 
-    def test_event_reporter_created(self) -> None:
-        with session() as ctx:
-            assert ctx.event_reporter is not None
-            assert ctx.event_reporter.is_direct
+    def test_direct_calls_emit_session_events(self) -> None:
+        received: list[TaskEvent] = []
+
+        class Observer:
+            @event.task
+            def collect(self, event: TaskEvent) -> None:
+                received.append(event)
+
+        with session(plugins=Observer()) as ctx:
+            assert add(1, 2) == 3
+
+        assert [item.phase for item in received] == ["started", "completed"]
+        assert all(item.session_id == ctx.session_id for item in received)
+        assert all(item.backend == "inline" for item in received)
 
     def test_settings_populated(self) -> None:
         with session() as ctx:
@@ -294,11 +301,11 @@ class TestAsyncSession:
                 await release.wait()
                 await asyncio.to_thread(order.append, "handled")
 
-            class Observer(SerializablePlugin):
-                def register_event_handlers(self, registry) -> None:
-                    registry.register("work", self.handle)
-
-                def handle(self, _event_type, _data) -> None:
+            class Observer:
+                @event.task
+                def handle(self, event: TaskEvent) -> None:
+                    if event.phase != "completed":
+                        return
                     future = asyncio.run_coroutine_threadsafe(finish_event(), loop)
                     try:
                         future.result(timeout=3)
@@ -306,14 +313,14 @@ class TestAsyncSession:
                         future.cancel()
                         raise
 
-                @hook_impl
+                @hook.after_session_end
                 def after_session_end(self) -> None:
                     assert asyncio.get_running_loop() is loop
                     order.append("reported")
 
             async def run_session() -> None:
-                async with async_session(plugins=Observer()) as ctx:
-                    ctx.event_reporter.report("work", {})
+                async with async_session(plugins=Observer()):
+                    assert await async_add(1, 2) == 3
 
             session_task = asyncio.create_task(run_session())
             try:
@@ -361,11 +368,10 @@ def test_shutdown_failure_preserves_session_error(
     monkeypatch.setattr(logging.getLogger("daglite.session"), "handlers", [caplog.handler])
     with pytest.raises(ValueError, match="session failed"):
         with session() as ctx:
-            assert ctx.event_processor is not None
             target, method = (
                 (BackendManager.get_active(), "close")
                 if resource == "backend manager"
-                else (ctx.event_processor, "stop")
+                else (ctx._event_processor, "stop")
             )
             stop = getattr(target, method)
 

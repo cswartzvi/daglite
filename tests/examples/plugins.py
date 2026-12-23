@@ -51,17 +51,17 @@ class CounterPlugin:
         self.after_session_count += 1
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Count before_node_execute invocations."""
         self.before_node_count += 1
 
     @hook_impl
-    def after_node_execute(self, metadata, result, duration, reporter=None):
+    def after_node_execute(self, metadata, result, duration):
         """Count after_node_execute invocations."""
         self.after_node_count += 1
 
     @hook_impl
-    def on_node_error(self, metadata, error, duration, reporter=None):
+    def on_node_error(self, metadata, error, duration):
         """Count on_node_error invocations."""
         self.on_error_count += 1
 
@@ -93,17 +93,17 @@ class ParameterCapturePlugin:
         self.session_ends.append({"session_id": session_id, "duration": duration})
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Capture node execution parameters."""
         self.node_starts.append({"metadata": metadata})
 
     @hook_impl
-    def after_node_execute(self, metadata, result, duration, reporter=None):
+    def after_node_execute(self, metadata, result, duration):
         """Capture node result parameters."""
         self.node_results.append({"metadata": metadata, "result": result, "duration": duration})
 
     @hook_impl
-    def on_node_error(self, metadata, error, duration, reporter=None):
+    def on_node_error(self, metadata, error, duration):
         """Capture node error parameters."""
         self.node_errors.append({"metadata": metadata, "error": error, "duration": duration})
 
@@ -134,17 +134,17 @@ class OrderTrackingPlugin:
         self.call_order.append("after_session")
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Record before_node call."""
         self.call_order.append(f"before_node:{metadata.name}")
 
     @hook_impl
-    def after_node_execute(self, metadata, result, duration, reporter=None):
+    def after_node_execute(self, metadata, result, duration):
         """Record after_node call."""
         self.call_order.append(f"after_node:{metadata.name}")
 
     @hook_impl
-    def on_node_error(self, metadata, error, duration, reporter=None):
+    def on_node_error(self, metadata, error, duration):
         """Record on_error call."""
         self.call_order.append(f"on_error:{metadata.name}")
 
@@ -179,19 +179,19 @@ class ErrorRaisingPlugin:
             raise RuntimeError("Test error in after_session_end")
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Raise error if configured."""
         if self.raise_in == "before_node":
             raise RuntimeError("Test error in before_node_execute")
 
     @hook_impl
-    def after_node_execute(self, metadata, result, duration, reporter=None):
+    def after_node_execute(self, metadata, result, duration):
         """Raise error if configured."""
         if self.raise_in == "after_node":
             raise RuntimeError("Test error in after_node_execute")
 
     @hook_impl
-    def on_node_error(self, metadata, error, duration, reporter=None):
+    def on_node_error(self, metadata, error, duration):
         """Raise error if configured."""
         if self.raise_in == "on_error":
             raise RuntimeError("Test error in on_node_error")
@@ -227,7 +227,7 @@ class SerializablePlugin:
         return cls(**config)
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Track hook calls (runtime state)."""
         self.call_count += 1
 
@@ -260,7 +260,7 @@ class AnotherSerializablePlugin:
         return cls(**config)
 
     @hook_impl
-    def after_node_execute(self, metadata, result, duration, reporter=None):
+    def after_node_execute(self, metadata, result, duration):
         """Example hook implementation."""
         pass
 
@@ -269,6 +269,6 @@ class NonSerializablePlugin:
     """Plugin that does NOT support serialization."""
 
     @hook_impl
-    def before_node_execute(self, metadata, reporter=None):
+    def before_node_execute(self, metadata):
         """Example hook implementation."""
         pass

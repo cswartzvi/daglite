@@ -29,16 +29,16 @@ class TestBackendContextSerialization:
         # Must not raise
         json.dumps(data)
 
-    def test_to_dict_strips_event_reporter(self, tmp_cache):
+    def test_to_dict_omits_task_publisher(self, tmp_cache):
         from unittest.mock import MagicMock
 
         ctx = BackendContext(
             backend="process",
-            event_reporter=MagicMock(),
+            _task_publisher=MagicMock(),
             cache_store=tmp_cache,
         )
         data = ctx.to_dict()
-        assert "event_reporter" not in data
+        assert "_task_publisher" not in data
 
     def test_to_dict_serializes_cache_store_path(self, tmp_path):
         cache_path = str(tmp_path / "cache")
@@ -91,11 +91,11 @@ class TestBackendContextSerialization:
         restored = BackendContext.from_dict(data)
 
         assert restored.backend == "process"
-        assert restored.event_reporter is None
+        assert restored._task_publisher is None
         assert isinstance(restored.cache_store, CacheStore)
         assert restored.cache_store.base_path == cache_path
 
-    def test_round_trip_with_event_reporter(self, tmp_path):
+    def test_round_trip_with_worker_publisher(self, tmp_path):
         from unittest.mock import MagicMock
 
         cache_path = str(tmp_path / "cache")
@@ -106,15 +106,14 @@ class TestBackendContextSerialization:
         data = original.to_dict()
 
         mock_event = MagicMock()
-        restored = BackendContext.from_dict(data, event_reporter=mock_event)
+        restored = BackendContext.from_dict(data, _task_publisher=mock_event)
 
-        assert restored.event_reporter is mock_event
+        assert restored._task_publisher is mock_event
 
     def test_round_trip_with_plugin_manager(self, tmp_path):
-        from daglite.plugins.events import EventRegistry
         from daglite.plugins.manager import build_plugin_manager
 
-        pm = build_plugin_manager(plugins=[], registry=EventRegistry())
+        pm = build_plugin_manager(plugins=[])
         ctx = BackendContext(
             backend="process",
             plugin_manager=pm,
@@ -158,8 +157,9 @@ class TestSubmitContext:
 
     def test_submit_context_exposes_map_index(self) -> None:
         with SubmitContext(map_index=7):
-            assert SubmitContext.get() is not None
-            assert SubmitContext.get().map_index == 7  # type: ignore[union-attr]
+            current = SubmitContext.get()
+            assert current is not None
+            assert current.map_index == 7
 
 
 class TestContextGuards:

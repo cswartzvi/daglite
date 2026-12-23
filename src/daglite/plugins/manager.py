@@ -5,19 +5,19 @@ import logging
 import pickle
 from collections.abc import Mapping
 from inspect import isclass
+from inspect import signature
 from typing import Any, TypedDict
 
 from pluggy import PluginManager
 from pluggy import PluginValidationError
 
+from daglite.plugins._decorators import reject_reporter
 from daglite.plugins._lifecycle import build_event_manager
 from daglite.plugins._worker import WorkerPluginError
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.base import WorkerPluginProvider
-from daglite.plugins.base import isinstance_event_handler_plugin
 from daglite.plugins.base import isinstance_serializable_plugin
 from daglite.plugins.base import issubclass_serializable_plugin
-from daglite.plugins.events import EventRegistry
 
 from .hooks.markers import HOOK_NAMESPACE
 
@@ -29,6 +29,23 @@ class _DaglitePluginManager(PluginManager):
         super().__init__(HOOK_NAMESPACE)
         self.worker_plugins: dict[str, SerializablePlugin] = {}
         self.task_hooks: PluginManager | None = None
+
+    def register(self, plugin: object, name: str | None = None) -> str | None:
+        """Reject obsolete plugin APIs before Pluggy stores the registration."""
+        label = name or type(plugin).__qualname__
+        if callable(getattr(plugin, "register_event_handlers", None)):
+            raise TypeError(
+                f"Plugin {label!r} defines register_event_handlers(), which was removed. "
+                "Use @event.task or @event.catalog on the coordinator. "
+                "Custom event topics are no longer supported."
+            )
+
+        # Pluggy validates only required positional arguments against the spec.
+        for attr in dir(plugin):
+            if self.parse_hookimpl_opts(plugin, attr) is not None:
+                parameters = signature(getattr(plugin, attr)).parameters
+                reject_reporter(f"Plugin {label!r} hook {attr!r}", parameters)
+        return super().register(plugin, name=name)
 
 
 class _WorkerPluginConfig(TypedDict):
@@ -108,7 +125,7 @@ def _register_plugin(manager: PluginManager, plugin: object, *, name: str | None
             raise
 
 
-def build_plugin_manager(plugins: object | None, registry: EventRegistry) -> PluginManager:
+def build_plugin_manager(plugins: object | None) -> PluginManager:
     """Create session managers for coordinator observers and local task hooks."""
     manager = _create_plugin_manager()
     for name, plugin in _get_global_plugin_manager().list_name_plugin():
@@ -142,8 +159,6 @@ def build_plugin_manager(plugins: object | None, registry: EventRegistry) -> Plu
                 )
             manager.worker_plugins[name] = task_plugin
         task_hooks.register(task_plugin, name=name)
-        if isinstance_event_handler_plugin(plugin):
-            plugin.register_event_handlers(registry)
 
     manager.task_hooks = task_hooks
     return manager

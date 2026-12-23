@@ -16,11 +16,11 @@ from daglite._context import TaskContext
 
 if TYPE_CHECKING:
     from daglite.cache.store import CacheStore
-    from daglite.plugins.reporters import EventReporter
+    from daglite.plugins._events import TaskPublisher
     from daglite.tasks import TaskMetadata
 else:
     CacheStore = Any
-    EventReporter = Any
+    TaskPublisher = Any
     TaskMetadata = Any
 
 _MISSING = object()
@@ -118,18 +118,10 @@ def resolve_hook() -> HookRelay:
     return resolve_plugin_manager().hook
 
 
-def resolve_event_reporter() -> EventReporter | None:
-    """
-    Return the active ``EventReporter``, or ``None``.
-
-    Resolution order: ``BackendContext`` → ``SessionContext``.
-    """
-    return _resolve_from_chain(
-        "event_reporter",
-        BackendContext.get(),
-        SessionContext.get(),
-        default=None,
-    )
+def resolve_task_publisher() -> TaskPublisher | None:
+    """Use the worker's event destination or the local session's, if subscribed."""
+    context = BackendContext.get() or SessionContext.get()
+    return context._task_publisher if context is not None else None
 
 
 def resolve_cache_store(
