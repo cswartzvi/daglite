@@ -16,6 +16,17 @@ from pluggy import PluginManager
 
 EVENT_NAMESPACE = "daglite_events"
 _spec = HookspecMarker(EVENT_NAMESPACE)
+TaskPhase = Literal[
+    "started",
+    "retrying",
+    "retry_finished",
+    "completed",
+    "failed",
+    "cache_hit",
+    "cancelled",
+    "closed",
+]
+FailureStage = Literal["body", "hook", "cache"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -36,20 +47,12 @@ class TaskEvent(_LifecycleEvent):
     task_id: UUID
     name: str
     backend: str
-    phase: Literal[
-        "started",
-        "retrying",
-        "retry_finished",
-        "completed",
-        "failed",
-        "cache_hit",
-        "cancelled",
-        "closed",
-    ]
+    phase: TaskPhase
     parent_id: UUID | None = None
     map_index: int | None = None
     attempt: int | None = None
     succeeded: bool | None = None
+    failure_stage: FailureStage | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

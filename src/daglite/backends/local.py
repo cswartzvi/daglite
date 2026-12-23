@@ -51,7 +51,7 @@ class InlineBackend(Backend):
     ) -> Future[Any]:
         fut: Future[Any] = Future()
         try:
-            with SubmitContext(map_index=context.map_index):
+            with SubmitContext(map_index=context.map_index, backend=self.name):
                 fut.set_result(func(*args, **kwargs))
         except BaseException as exc:
             fut.set_exception(exc)
@@ -85,7 +85,7 @@ class ThreadBackend(Backend):
         context: SubmitContext,
     ) -> Future[Any]:
         def _run() -> Any:
-            with SubmitContext(map_index=context.map_index):
+            with SubmitContext(map_index=context.map_index, backend=self.name):
                 return func(*args, **kwargs)
 
         # copy_context() preserves active session/task contextvars for the worker call.
@@ -155,6 +155,7 @@ class ProcessBackend(Backend):
                 context_data=context_data,
                 event_queue=event_queue,
                 session_id=self._session.session_id,
+                task_events=event_processor is not None and event_processor.has_task_observers,
                 log_levels=log_levels,
             )
 
@@ -198,6 +199,7 @@ class _ProcessPayload:
     context_data: dict[str, Any]
     event_queue: Any
     session_id: UUID
+    task_events: bool
     log_levels: WorkerLogLevels
 
 
@@ -233,7 +235,9 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     from daglite.logging._worker import install_worker_log_forwarding
     from daglite.plugins.reporters import ProcessEventReporter
 
-    event_reporter = ProcessEventReporter(payload.event_queue, session_id=payload.session_id)
+    event_reporter = ProcessEventReporter(
+        payload.event_queue, session_id=payload.session_id, task_events=payload.task_events
+    )
     install_worker_log_forwarding(event_reporter, payload.log_levels)
 
     try:

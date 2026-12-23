@@ -30,9 +30,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import asynccontextmanager
@@ -65,7 +65,7 @@ def session(
     cache_store: str | CacheStore | None = None,
     plugins: object | None = None,
     settings: DagliteSettings | None = None,
-) -> Iterator[SessionContext]:
+) -> Generator[SessionContext, None, None]:
     """
     Synchronous context manager that sets up an execution context.
 
@@ -99,7 +99,7 @@ async def async_session(
     cache_store: str | CacheStore | None = None,
     plugins: object | None = None,
     settings: DagliteSettings | None = None,
-) -> AsyncIterator[SessionContext]:
+) -> AsyncGenerator[SessionContext, None]:
     """
     Async context manager that sets up an eager execution context.
 
@@ -147,7 +147,11 @@ def _build_context(
 
     plugin_manager, event_processor = _setup_plugins(plugins)
     session_id = uuid4()
-    event_reporter = DirectEventReporter(callback=event_processor.dispatch, session_id=session_id)
+    event_reporter = DirectEventReporter(
+        callback=event_processor.dispatch,
+        session_id=session_id,
+        task_events=event_processor.has_task_observers,
+    )
 
     cache_store = _resolve_cache_store(cache_store, settings)
 
@@ -197,7 +201,7 @@ def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> Cache
 
 
 @contextmanager
-def _active_backend_manager(ctx: SessionContext) -> Iterator[BackendManager]:
+def _active_backend_manager(ctx: SessionContext) -> Generator[BackendManager, None, None]:
     """Keep the session manager active through final reporting."""
     from daglite.backends.manager import BackendManager
 
@@ -210,7 +214,7 @@ def _active_backend_manager(ctx: SessionContext) -> Iterator[BackendManager]:
 
 
 @contextmanager
-def _session_reporting(ctx: SessionContext) -> Iterator[None]:
+def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
     """Pair the session hooks with event processing active at startup."""
     if ctx.event_processor is not None:  # pragma: no branch
         ctx.event_processor.start()

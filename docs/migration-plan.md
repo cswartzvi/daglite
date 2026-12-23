@@ -47,19 +47,19 @@ Acceptance: a slow handler, high message volume, an invalid payload, and a worke
 
 Daglite defines the lifecycle operations. Plugins use synchronous hooks to participate at the call site and typed events to observe them on the coordinator. Both use Pluggy. Keep the two event families fixed and leave application-specific hooks to applications.
 
-#### Plugin PR 1 — decorators and dispatch
+#### Plugin PR 1 — decorators and dispatch ([#105](https://github.com/cswartzvi/daglite/pull/105))
 
-- [ ] Expose `hook` and `event` from `daglite.plugins`. Build separate Pluggy namespaces from the same named plugin registrations. Preserve `@hook_impl` and the current event registry during migration.
-- [ ] Map the session hooks to `before_session_start` and `after_session_end`. Map the task hooks to `before_task`, `after_task`, `on_task_error`, `before_retry`, `after_retry`, `on_cache_hit` and `on_task_yield`. Preserve argument subsets, worker reconstruction and hook tracing.
-- [ ] Route `@event.task` and `@event.catalog` on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.
+- [x] Expose `hook` and `event` from `daglite.plugins`. Build separate Pluggy namespaces from the same named plugin registrations. Preserve `@hook_impl` and the current event registry during migration.
+- [x] Map the session hooks to `before_session_start` and `after_session_end`. Map the task hooks to `before_task`, `after_task`, `on_task_error`, `before_retry`, `after_retry`, `on_cache_hit` and `on_task_yield`. Preserve argument subsets, worker reconstruction and hook tracing.
+- [x] Route `@event.task` and `@event.catalog` on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.
 
 With subscribers A, B and C registered in that order, C still runs when B raises. A failing synchronous hook reaches the caller. Coordinator-only state stays out of process worker configuration.
 
 #### Plugin PR 2 — task events and lifecycle logging
 
-- [ ] **Independent fix before sign-off.** When `gather_tasks` fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.
-- [ ] Give each execution transition one runtime producer. Publish immutable `TaskEvent` records for `started`, `retrying`, `retry_finished`, `completed`, `failed`, `cache_hit`, `cancelled` and `closed`. Keep per-item yields local. Track result delivery separately in parallel PR 1.
-- [ ] Make lifecycle logging a subscriber. Remove its worker component and six logging-specific topics. Keep session hooks and the single receiver for ordinary process logs.
+- [x] **Independent fix before sign-off.** When `gather_tasks` fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.
+- [x] Give each execution transition one runtime producer. Publish immutable `TaskEvent` records for `started`, `retrying`, `retry_finished`, `completed`, `failed`, `cache_hit`, `cancelled` and `closed`. Keep per-item yields local. Track result delivery separately in parallel PR 1.
+- [x] Make lifecycle logging a subscriber. Remove its worker component and six logging-specific topics. Keep session hooks and the single receiver for ordinary process logs.
 
 An independent subscriber sees one sequence with zero, one or two lifecycle loggers. Check cache hits, retry ordering, errors, cancellation and early generator close across sync and async execution. Observer failures never repeat a computation.
 

@@ -8,10 +8,11 @@ import inspect
 import logging
 import sys
 import time
+from asyncio import CancelledError
 from collections.abc import Callable
 from collections.abc import Coroutine
-from contextlib import AsyncExitStack
-from contextlib import ExitStack
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from typing import (
@@ -31,9 +32,9 @@ from pluggy import HookRelay
 from typing_extensions import override
 
 from daglite._context import TaskContext
-from daglite._resolvers import resolve_backend
 from daglite._resolvers import resolve_cache_store
 from daglite._resolvers import resolve_event_reporter
+from daglite._resolvers import resolve_execution_backend
 from daglite._resolvers import resolve_hook
 from daglite._resolvers import resolve_map_index
 from daglite._resolvers import resolve_parent_id
@@ -44,6 +45,9 @@ from daglite.cache.core import CacheHashFn
 from daglite.cache.core import default_cache_hash
 from daglite.cache.store import CacheStore
 from daglite.exceptions import TaskError
+from daglite.plugins._lifecycle import FailureStage
+from daglite.plugins._lifecycle import TaskEvent
+from daglite.plugins._lifecycle import TaskPhase
 from daglite.plugins.reporters import EventReporter
 
 logger = logging.getLogger(__name__)
@@ -205,7 +209,7 @@ def task(  # noqa: D417
             if module is not None:  # pragma: no branch
                 private_name = f"__{fn.__name__}_func__"
                 setattr(module, private_name, fn)
-                fn.__qualname__ = private_name
+                setattr(fn, "__qualname__", private_name)
 
         # Resolve task based on function type
         is_sync_gen = inspect.isgeneratorfunction(fn)
@@ -280,13 +284,132 @@ class TaskMetadata:
 
 
 @dataclass
-class _TaskExecutionData:
-    """Resolved context for a task call."""
+class _TaskExecution:
+    """One invocation, shared by sync, async and streaming execution."""
 
-    metadata: TaskMetadata
+    task: _BaseTask[Any, Any]
+    context: TaskContext
     hook: HookRelay
-    event_reporter: EventReporter | None  # Needed for hook calls
-    cache_store: CacheStore | None
+    reporter: EventReporter | None
+    stage: FailureStage = "cache"
+    attempt: int = 0
+    cache_key: str | None = None
+
+    @property
+    def metadata(self) -> TaskMetadata:
+        return self.context.metadata
+
+    def elapsed(self) -> float:
+        return time.perf_counter() - self.context.timestamp
+
+    def publish(
+        self,
+        phase: TaskPhase,
+        *,
+        duration: float | None = None,
+        attempt: int | None = None,
+        succeeded: bool | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        """Snapshot only identity and transition data. Skip unobserved traffic entirely."""
+        if self.reporter is None or self.reporter.task_session_id is None:
+            return
+        self.reporter.report_task(
+            TaskEvent(
+                session_id=self.reporter.task_session_id,
+                task_id=self.metadata.id,
+                name=self.metadata.name,
+                backend=self.metadata.backend,
+                parent_id=self.metadata.parent_id,
+                map_index=self.metadata.map_index,
+                phase=phase,
+                duration=duration,
+                attempt=attempt,
+                succeeded=succeeded,
+                error_type=type(error).__name__ if error is not None else None,
+                failure_stage=self.stage if phase == "failed" else None,
+            )
+        )
+
+    def call_hook(self, hook: Callable[..., Any], **kwargs: Any) -> None:
+        self.stage = "hook"
+        hook(metadata=self.metadata, reporter=self.reporter, **kwargs)
+        self.stage = "body"
+
+    def start(self) -> Any:
+        """A cache hit bypasses the execution hooks and has its own terminal event."""
+        store = self.context.cache_store
+        if store is not None:
+            self.cache_key = self.task._compute_cache_key(self.metadata.inputs)
+            cached = store.get(self.cache_key)
+            if cached is not CACHE_MISS:
+                self.call_hook(self.hook.on_cache_hit, key=self.cache_key, value=cached)
+                self.publish("cache_hit", duration=self.elapsed())
+                return cached
+
+        self.publish("started")
+        self.call_hook(self.hook.before_node_execute)
+        return CACHE_MISS
+
+    def retry(self, error: Exception) -> bool:
+        """Only errors from the function body reach this decision."""
+        if self.attempt:
+            self._finish_retry(False)
+        if self.attempt >= self.task.retries:
+            return False
+        self.attempt += 1
+        self.call_hook(self.hook.before_node_retry, attempt=self.attempt, error=error)
+        self.publish("retrying", attempt=self.attempt, error=error)
+        return True
+
+    def _finish_retry(self, succeeded: bool) -> None:
+        self.call_hook(self.hook.after_node_retry, attempt=self.attempt, succeeded=succeeded)
+        self.publish(
+            "retry_finished",
+            attempt=self.attempt,
+            succeeded=succeeded,
+        )
+
+    def complete(self, result: Any) -> None:
+        """Publish success only after all cache writes and completion hooks succeed."""
+        duration = self.elapsed()
+        if self.cache_key is not None and self.context.cache_store is not None:
+            self.stage = "cache"
+            self.context.cache_store.put(self.cache_key, result, ttl=self.task.cache_ttl)
+        self.call_hook(self.hook.after_node_execute, result=result, duration=duration)
+        if self.attempt:
+            self._finish_retry(True)
+        self.publish("completed", duration=self.elapsed())
+
+    def fail(self, error: Exception) -> None:
+        """Keep cache and policy errors intact and retain the original body failure."""
+        duration = self.elapsed()
+        secondary_error = None
+        if self.stage == "body":
+            try:
+                with self.context:
+                    self.hook.on_node_error(
+                        metadata=self.metadata,
+                        reporter=self.reporter,
+                        error=error,
+                        duration=duration,
+                    )
+            except (Exception, CancelledError) as secondary:
+                secondary_error = type(secondary).__name__
+
+        self.publish(
+            "failed",
+            duration=duration,
+            error=error,
+        )
+        if self.stage == "body":
+            message = f"Task {self.metadata.name!r} failed"
+            if self.attempt:
+                message += f" after {1 + self.attempt} attempts"
+            failure = TaskError(f"{message} with error: {error}")
+            if secondary_error:
+                failure.add_note(f"Task error hook also raised {secondary_error}")
+            raise failure from error
 
 
 @dataclass(frozen=True)
@@ -388,47 +511,37 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             template_vars[_TEMPLATE_VAR_ITER_INDEX] = iter_index
         return template_vars
 
-    def _prepare_execution_data(self, *args, **kwargs) -> _TaskExecutionData:
-        """
-        Prepare the task call by resolving metadata, hooks, and stores.
-
-        Args:
-            *args: Positional arguments passed to the task.
-            **kwargs: Keyword arguments passed to the task.
-
-        Returns:
-            Execution data with metadata, the hook relay, event reporter, and cache store.
-        """
-        task_id = uuid4()
-        parent_id = resolve_parent_id()
-        map_index = resolve_map_index()
-
+    @contextmanager
+    def _execution(self, *args: Any, **kwargs: Any) -> Generator[_TaskExecution, None, None]:
+        """Track one outcome, including cancellation and explicit generator close."""
         inputs = self._bind_args(args, kwargs)
-        name = self._resolve_name(inputs, map_index=map_index)
-
-        backend = resolve_backend()
-        hook = resolve_hook()
-        reporter = resolve_event_reporter()
-        cache_store = resolve_cache_store(self.cache, self.cache_store)
-
+        map_index = resolve_map_index()
         metadata = TaskMetadata(
-            id=task_id,
-            name=name,
-            backend=backend,
+            id=uuid4(),
+            name=self._resolve_name(inputs, map_index=map_index),
+            backend=resolve_execution_backend(),
             description=self.description,
             inputs=inputs,
-            parent_id=parent_id,
+            parent_id=resolve_parent_id(),
             map_index=map_index,
             is_async=self.is_async,
             is_generator=self.is_generator,
         )
-
-        return _TaskExecutionData(
-            metadata=metadata,
-            hook=hook,
-            event_reporter=reporter,
-            cache_store=cache_store,
-        )
+        context = TaskContext(metadata=metadata, timestamp=time.perf_counter())
+        reporter = resolve_event_reporter()
+        run = _TaskExecution(self, context, resolve_hook(), reporter)
+        try:
+            context.cache_store = resolve_cache_store(self.cache, self.cache_store)
+            yield run
+        except CancelledError:
+            run.publish("cancelled", duration=run.elapsed())
+            raise
+        except GeneratorExit:
+            run.publish("closed", duration=run.elapsed())
+            raise
+        except Exception as exc:
+            run.fail(exc)
+            raise
 
 
 @dataclass(frozen=True)
@@ -451,71 +564,21 @@ class SyncTask(_BaseTask[P, R]):
         return False
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:  # noqa: D102
-        data = self._prepare_execution_data(*args, **kwargs)
-        metadata, hook = data.metadata, data.hook
-        common = {"metadata": metadata, "reporter": data.event_reporter}
-
-        with ExitStack() as stack:
-            t0 = time.perf_counter()
-            context = TaskContext(
-                metadata=metadata,
-                cache_store=data.cache_store,
-                timestamp=t0,
-            )
-            stack.enter_context(context)
-
-            cache_key, cached = self._try_cache_hit(metadata.inputs, data.cache_store)
+        with self._execution(*args, **kwargs) as run, run.context:
+            cached = run.start()
             if cached is not CACHE_MISS:
-                hook.on_cache_hit(**common, key=cache_key, value=cached)
                 return cached
 
-            hook.before_node_execute(**common)
-
-            last_error = None
-            for attempt in range(1 + self.retries):
-                if attempt > 0:
-                    hook.before_node_retry(**common, error=last_error, attempt=attempt)
+            while True:
                 try:
                     result = self.func(*args, **kwargs)
+                    break
                 except Exception as exc:
-                    if attempt > 0:
-                        hook.after_node_retry(**common, attempt=attempt, succeeded=False)
-                    last_error = exc
-                    continue
+                    if not run.retry(exc):
+                        raise
 
-                elapsed = time.perf_counter() - t0
-                self._try_write_cache(cache_key, result, data.cache_store)
-                hook.after_node_execute(**common, duration=elapsed, result=result)
-                if attempt > 0:
-                    hook.after_node_retry(**common, attempt=attempt, succeeded=True)
-                return result
-
-            # All attempts failed; fire the error hook and raise the last exception.
-            elapsed = time.perf_counter() - t0
-            msg = f"Task {metadata.name!r} failed"
-            msg += f" after {1 + self.retries} attempts" if self.retries > 0 else ""
-            error = TaskError(msg + " with error: " + str(last_error))
-            hook.on_node_error(**common, error=last_error, duration=elapsed)
-            raise error from last_error
-
-    def _try_cache_hit(
-        self, inputs: dict[str, Any], store: CacheStore | None
-    ) -> tuple[str | None, Any]:
-        """Attempts lookup cached value; result is (None, CACHE_MISS) on miss."""
-        if not self.cache or store is None:
-            return None, CACHE_MISS
-
-        cache_key = self._compute_cache_key(inputs)
-        cached = store.get(cache_key)
-        return cache_key, cached
-
-    def _try_write_cache(self, key: str | None, result: Any, store: CacheStore | None) -> bool:
-        """Attempts to write the result to the cache if caching is enabled."""
-        if not self.cache or store is None or key is None:
-            return False
-
-        store.put(key, result, ttl=self.cache_ttl)
-        return True
+            run.complete(result)
+            return result
 
 
 @dataclass(frozen=True)
@@ -536,33 +599,26 @@ class SyncTaskStream(_BaseTask[P, R]):
         return self._stream(*args, **kwargs)
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
-        data = self._prepare_execution_data(*args, **kwargs)
-        metadata, hook = data.metadata, data.hook
-        common = {"metadata": metadata, "reporter": data.event_reporter}
-
-        with ExitStack() as stack:
-            t0 = time.perf_counter()
-            context = TaskContext(
-                metadata=metadata,
-                cache_store=data.cache_store,
-                timestamp=t0,
-            )
-            stack.enter_context(context)
-
-            hook.before_node_execute(**common)
-
+        with self._execution(*args, **kwargs) as run:
+            with run.context:
+                run.start()
+                stream = self.func(*args, **kwargs)
             try:
-                for index, item in enumerate(self.func(*args, **kwargs)):
-                    hook.node_iteration(**common, index=index)
+                index = 0
+                while True:
+                    with run.context:
+                        try:
+                            item = next(stream)
+                        except StopIteration:
+                            break
+                        run.call_hook(run.hook.node_iteration, index=index)
                     yield item
-
-                elapsed = time.perf_counter() - t0
-                hook.after_node_execute(**common, duration=elapsed, result=None)
-
-            except Exception as exc:
-                elapsed = time.perf_counter() - t0
-                hook.on_node_error(**common, error=exc, duration=elapsed)
-                raise TaskError(f"Task {metadata.name!r} failed with error: {exc}") from exc
+                    index += 1
+            finally:
+                with run.context:
+                    stream.close()
+            with run.context:
+                run.complete(None)
 
 
 @dataclass(frozen=True)
@@ -588,73 +644,21 @@ class AsyncTask(_BaseTask[P, R]):
         return self._run(*args, **kwargs)
 
     async def _run(self, *args: Any, **kwargs: Any) -> R:
-        data = self._prepare_execution_data(*args, **kwargs)
-        metadata, hook = data.metadata, data.hook
-        common = {"metadata": metadata, "reporter": data.event_reporter}
-
-        async with AsyncExitStack() as stack:
-            t0 = time.perf_counter()
-            context = TaskContext(
-                metadata=metadata,
-                cache_store=data.cache_store,
-                timestamp=t0,
-            )
-            stack.enter_context(context)
-
-            cache_key, cached = await self._try_cache_hit(metadata.inputs, data.cache_store)
+        with self._execution(*args, **kwargs) as run, run.context:
+            cached = run.start()
             if cached is not CACHE_MISS:
-                hook.on_cache_hit(**common, key=cache_key, value=cached)
                 return cached
 
-            hook.before_node_execute(**common)
-
-            last_error = None
-            for attempt in range(1 + self.retries):
-                if attempt > 0:
-                    hook.before_node_retry(**common, error=last_error, attempt=attempt)
+            while True:
                 try:
                     result = await self.func(*args, **kwargs)
+                    break
                 except Exception as exc:
-                    if attempt > 0:
-                        hook.after_node_retry(**common, attempt=attempt, succeeded=False)
-                    last_error = exc
-                    continue
+                    if not run.retry(exc):
+                        raise
 
-                elapsed = time.perf_counter() - t0
-                await self._try_write_cache(cache_key, result, data.cache_store)
-                hook.after_node_execute(**common, duration=elapsed, result=result)
-                if attempt > 0:
-                    hook.after_node_retry(**common, attempt=attempt, succeeded=True)
-                return result
-
-            # All attempts failed; fire the error hook and raise the last exception.
-            elapsed = time.perf_counter() - t0
-            msg = f"Task {metadata.name!r} failed"
-            msg += f" after {1 + self.retries} attempts" if self.retries > 0 else ""
-            error = TaskError(msg + " with error: " + str(last_error))
-            hook.on_node_error(**common, error=last_error, duration=elapsed)
-            raise error from last_error
-
-    async def _try_cache_hit(
-        self, inputs: dict[str, Any], store: CacheStore | None
-    ) -> tuple[str | None, Any]:
-        """Attempts lookup cached value; result is (None, CACHE_MISS) on miss."""
-        if not self.cache or store is None:
-            return None, CACHE_MISS
-
-        cache_key = self._compute_cache_key(inputs)
-        cached = store.get(cache_key)
-        return cache_key, cached
-
-    async def _try_write_cache(
-        self, key: str | None, result: Any, store: CacheStore | None
-    ) -> bool:
-        """Attempts to write the result to the cache if caching is enabled."""
-        if not self.cache or store is None or key is None:
-            return False
-
-        store.put(key, result, ttl=self.cache_ttl)
-        return True
+            run.complete(result)
+            return result
 
 
 @dataclass(frozen=True)
@@ -675,32 +679,23 @@ class AsyncTaskStream(_BaseTask[P, R]):
         return self._stream(*args, **kwargs)
 
     async def _stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        data = self._prepare_execution_data(*args, **kwargs)
-        metadata, hook = data.metadata, data.hook
-        common = {"metadata": metadata, "reporter": data.event_reporter}
-
-        async with AsyncExitStack() as stack:
-            t0 = time.perf_counter()
-            context = TaskContext(
-                metadata=metadata,
-                cache_store=data.cache_store,
-                timestamp=t0,
-            )
-            stack.enter_context(context)
-
-            hook.before_node_execute(**common)
-
+        with self._execution(*args, **kwargs) as run:
+            with run.context:
+                run.start()
+                stream = self.func(*args, **kwargs)
             try:
                 index = 0
-                async for item in self.func(*args, **kwargs):
-                    hook.node_iteration(**common, index=index)
+                while True:
+                    with run.context:
+                        try:
+                            item = await anext(stream)
+                        except StopAsyncIteration:
+                            break
+                        run.call_hook(run.hook.node_iteration, index=index)
                     yield item
                     index += 1
-
-                elapsed = time.perf_counter() - t0
-                hook.after_node_execute(**common, duration=elapsed, result=None)
-
-            except Exception as exc:
-                elapsed = time.perf_counter() - t0
-                hook.on_node_error(**common, error=exc, duration=elapsed)
-                raise TaskError(f"Task {metadata.name!r} failed with error: {exc}") from exc
+            finally:
+                with run.context:
+                    await stream.aclose()
+            with run.context:
+                run.complete(None)

@@ -61,6 +61,7 @@ def report_from_worker(value: int) -> list[tuple[str, float, int]]:
 
     manager = resolve_plugin_manager()
     assert manager.get_plugin("coordinator") is None
+    assert manager.get_plugin("lifecycle") is None
     states = []
     for name in ("first", "second"):
         plugin = manager.get_plugin(name)
@@ -135,7 +136,8 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
     log_text = logfile.read_text(encoding="utf-8")
     assert log_text.count("WARNING|example.library|worker computed 7") == 1
     assert "Starting task using process backend" in log_text
-    assert "Using cached result" in log_text
+    cached = "INFO|example.workflow|Task 'report_from_worker[0]' - Using cached result"
+    assert log_text.splitlines().count(cached) == 1
     assert not (tmp_path / "run.log").exists()
 
 
