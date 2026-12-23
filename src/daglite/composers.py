@@ -104,6 +104,9 @@ async def gather_tasks(
     """
     Gather async tasks concurrently across iterables using `asyncio.gather`.
 
+    On failure or cancellation, cancel unfinished calls and wait for their cleanup before
+    propagating the original error.
+
     Args:
         task: An async `@task`-decorated callable.
         *iterables: Iterables whose elements are zipped and unpacked as arguments to `task`.
@@ -128,8 +131,24 @@ async def gather_tasks(
     if not items:
         return []
 
-    futures = [_async_indexed_call(task, i, args) for i, args in enumerate(items)]
-    return list(await asyncio.gather(*futures))
+    children = [
+        asyncio.create_task(_async_indexed_call(task, i, args)) for i, args in enumerate(items)
+    ]
+    group = asyncio.gather(*children)
+    try:
+        # Handle caller cancellation here so a child's cleanup cannot replace it.
+        return list(await asyncio.shield(group))
+    except BaseException:
+        for child in children:
+            child.cancel()
+        # The group may still be pending, or may have failed before its siblings finished.
+        cleanup = asyncio.gather(group, *children, return_exceptions=True)
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                continue
+        raise
 
 
 # region Internals

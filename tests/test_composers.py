@@ -11,6 +11,7 @@ from daglite._context import TaskContext
 from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
 from daglite.exceptions import TaskError
+from daglite.plugins import hook
 from daglite.session import async_session
 from daglite.session import session
 from daglite.tasks import task
@@ -201,6 +202,83 @@ class TestGatherTasks:
                 return await gather_tasks(async_double, [1, 2, 3])
 
         assert asyncio.run(_run()) == [2, 4, 6]
+
+    @pytest.mark.parametrize("cancel_child", [False, True])
+    def test_drains_siblings_before_session_end(self, cancel_child: bool) -> None:
+        async def run() -> None:
+            order: list[str] = []
+            started = asyncio.Event()
+            failure = ValueError("original failure")
+
+            class Observer:
+                @hook.after_session_end
+                def finish(self) -> None:
+                    order.append("session ended")
+
+            @task
+            async def work(index: int) -> None:
+                if index == 0:
+                    await started.wait()
+                    if cancel_child:
+                        raise asyncio.CancelledError("child cancelled")
+                    raise failure
+
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0)
+                    order.append("sibling cleaned up")
+                    raise RuntimeError("cleanup failed")
+
+            expected = asyncio.CancelledError if cancel_child else TaskError
+            with pytest.raises(expected) as caught:
+                async with async_session(plugins=Observer()):
+                    try:
+                        await gather_tasks(work, [0, 1])
+                    finally:
+                        order.append("gather exited")
+
+            if not cancel_child:
+                assert caught.value.__cause__ is failure
+            assert order == ["sibling cleaned up", "gather exited", "session ended"]
+
+        asyncio.run(run())
+
+    def test_repeated_caller_cancellation_waits_for_cleanup(self) -> None:
+        async def run() -> None:
+            started = asyncio.Event()
+            cleaning = asyncio.Event()
+            release = asyncio.Event()
+            finished = asyncio.Event()
+
+            @task
+            async def work(_: int) -> None:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await release.wait()
+                    finished.set()
+                    raise RuntimeError("cleanup failed")
+
+            gathering = asyncio.create_task(gather_tasks(work, [0]))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=3)
+                gathering.cancel("original cancellation")
+                await asyncio.wait_for(cleaning.wait(), timeout=3)
+                gathering.cancel("second cancellation")
+                await asyncio.sleep(0)
+                assert not gathering.done()
+            finally:
+                release.set()
+
+            with pytest.raises(asyncio.CancelledError, match="original cancellation"):
+                await gathering
+            assert finished.is_set()
+
+        asyncio.run(run())
 
 
 # region Auto-wrapping
