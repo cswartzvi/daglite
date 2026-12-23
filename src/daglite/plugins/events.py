@@ -6,6 +6,7 @@ import logging
 import os
 import pickle
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from queue import Empty
@@ -18,6 +19,10 @@ from threading import get_ident
 from typing import Any, Callable, Hashable, Protocol
 from uuid import UUID
 from uuid import uuid4
+
+from daglite.plugins._lifecycle import CatalogEvent
+from daglite.plugins._lifecycle import TaskEvent
+from daglite.plugins._lifecycle import build_event_manager
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +44,16 @@ class _EventSource:
 class EventProcessor:
     """Dispatch local and worker notifications on a single coordinator thread."""
 
-    def __init__(self, registry: EventRegistry, *, max_pending: int = EVENT_QUEUE_SIZE) -> None:
+    def __init__(
+        self,
+        registry: EventRegistry,
+        *,
+        plugins: Sequence[tuple[str, object]] = (),
+        max_pending: int = EVENT_QUEUE_SIZE,
+    ) -> None:
         self._registry = registry
-        self._local: Queue[PluginEvent] = Queue(maxsize=max_pending)
+        self._observers = build_event_manager(plugins)
+        self._local: Queue[PluginEvent | TaskEvent | CatalogEvent] = Queue(maxsize=max_pending)
         self._sources: dict[UUID, _EventSource] = {}
         self._lock = Lock()
         self._wake = Event()
@@ -58,7 +70,7 @@ class EventProcessor:
             self._thread = thread
             self._accepting = True
 
-    def dispatch(self, event: PluginEvent) -> None:
+    def dispatch(self, event: PluginEvent | TaskEvent | CatalogEvent) -> None:
         """Enqueue a notification from a producer in the coordinator process."""
         with self._lock:
             if not self._accepting:
@@ -171,11 +183,19 @@ class EventProcessor:
             source.drained.set()
 
     def _handle(self, event: object) -> None:
-        if not isinstance(event, PluginEvent) or event.schema_version != 1:
+        if (
+            not isinstance(event, (PluginEvent, TaskEvent, CatalogEvent))
+            or event.schema_version != 1
+        ):
             logger.warning("Ignoring an invalid plugin event envelope")
             return
         try:
-            self._registry.dispatch(event.type, event.data)
+            if isinstance(event, TaskEvent):
+                self._observers.hook.task(event=event)
+            elif isinstance(event, CatalogEvent):
+                self._observers.hook.catalog(event=event)
+            else:
+                self._registry.dispatch(event.type, event.data)
         except Exception:
             logger.exception("Could not dispatch a plugin event")
 
