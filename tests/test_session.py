@@ -17,7 +17,6 @@ from daglite.cache.store import CacheStore
 from daglite.exceptions import BackendError
 from daglite.plugins.events import EventProcessor
 from daglite.plugins.hooks.markers import hook_impl
-from daglite.session import _resolve_cache_store
 from daglite.session import async_session
 from daglite.session import session
 from daglite.settings import DagliteSettings
@@ -34,7 +33,7 @@ class _FailingSessionHook(SerializablePlugin):
 
     @hook_impl
     def before_session_start(self) -> None:
-        ctx = SessionContext._get()
+        ctx = SessionContext.get()
         assert ctx is not None
         self.context = ctx
         self.manager = BackendManager.get_active()
@@ -52,10 +51,10 @@ class TestSessionLifecycle:
     """Session properly creates, activates, and tears down context."""
 
     def test_context_active_inside(self) -> None:
-        assert SessionContext._get() is None
+        assert SessionContext.get() is None
         with session() as ctx:
-            assert SessionContext._get() is ctx
-        assert SessionContext._get() is None
+            assert SessionContext.get() is ctx
+        assert SessionContext.get() is None
 
     def test_default_backend_is_inline(self) -> None:
         with session() as ctx:
@@ -69,7 +68,7 @@ class TestSessionLifecycle:
         with pytest.raises(RuntimeError, match="test"):
             with session():
                 raise RuntimeError("test")
-        assert SessionContext._get() is None
+        assert SessionContext.get() is None
 
     def test_final_reporting_waits_for_an_accepted_handler(self) -> None:
         entered, release = Event(), Event()
@@ -119,7 +118,7 @@ class TestSessionLifecycle:
             try:
                 assert event_processor._thread is None
                 assert not plugin.backend._started
-                assert SessionContext._get() is outer
+                assert SessionContext.get() is outer
                 assert BackendManager.get_active() is outer_manager
                 with pytest.raises(BackendError, match="closed"):
                     plugin.manager.get("thread")
@@ -135,7 +134,7 @@ class TestSessionLifecycle:
         start = EventProcessor.start
 
         def fail_start(processor: EventProcessor) -> None:
-            ctx = SessionContext._get()
+            ctx = SessionContext.get()
             assert ctx is not None
             contexts.append(ctx)
             start(processor)
@@ -152,7 +151,7 @@ class TestSessionLifecycle:
             assert event_processor is not None
             try:
                 assert event_processor._thread is None
-                assert SessionContext._get() is outer
+                assert SessionContext.get() is outer
                 assert BackendManager.get_active() is outer_manager
             finally:
                 event_processor.stop()
@@ -228,7 +227,7 @@ class TestSessionCache:
 
     def test_cache_store_string_path(self, tmp_path: Path) -> None:
         with session(cache_store=str(tmp_path / "my_cache")) as ctx:
-            assert ctx.cache_store is not None
+            assert isinstance(ctx.cache_store, CacheStore)
 
     def test_cache_store_instance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -239,32 +238,17 @@ class TestSessionCache:
     def test_cache_store_none(self) -> None:
         with session(cache_store=None) as ctx:
             # Falls back to settings.cache_store (defaults to ".cache")
-            assert ctx.cache_store is not None
+            assert isinstance(ctx.cache_store, CacheStore)
 
+    def test_cache_disabled_in_settings(self) -> None:
+        with session(settings=DagliteSettings(cache_store=None)) as ctx:
+            assert ctx.cache_store is None
 
-class TestResolveCacheStore:
-    """Tests for the ``_resolve_cache_store`` helper."""
-
-    def test_none_falls_back_to_settings(self) -> None:
-        settings = DagliteSettings()
-        result = _resolve_cache_store(None, settings)
-        # Falls back to settings.cache_store (defaults to ".cache")
-        assert isinstance(result, CacheStore)
-
-    def test_none_returns_none_when_settings_unset(self) -> None:
-        settings = DagliteSettings(cache_store=None)
-        assert _resolve_cache_store(None, settings) is None
-
-    def test_cache_store_instance_passthrough(self, tmp_path: Path) -> None:
-        store = CacheStore(str(tmp_path / "cache"))
-        settings = DagliteSettings()
-        assert _resolve_cache_store(store, settings) is store
-
-    def test_string_creates_cache_store(self, tmp_path: Path) -> None:
-        path = str(tmp_path / "cache")
-        settings = DagliteSettings()
-        result = _resolve_cache_store(path, settings)
-        assert isinstance(result, CacheStore)
+    def test_session_store_overrides_settings(self, tmp_path: Path) -> None:
+        store = CacheStore(str(tmp_path / "override"))
+        settings = DagliteSettings(cache_store=str(tmp_path / "default"))
+        with session(cache_store=store, settings=settings) as ctx:
+            assert ctx.cache_store is store
 
 
 class TestAsyncSession:
@@ -272,10 +256,10 @@ class TestAsyncSession:
 
     def test_async_session_lifecycle(self) -> None:
         async def _test() -> None:
-            assert SessionContext._get() is None
+            assert SessionContext.get() is None
             async with async_session() as ctx:
-                assert SessionContext._get() is ctx
-            assert SessionContext._get() is None
+                assert SessionContext.get() is ctx
+            assert SessionContext.get() is None
 
         asyncio.run(_test())
 
@@ -294,7 +278,7 @@ class TestAsyncSession:
 
         with pytest.raises(RuntimeError, match="async boom"):
             asyncio.run(_test())
-        assert SessionContext._get() is None
+        assert SessionContext.get() is None
 
     @pytest.mark.parametrize("cancel_shutdown", [False, True])
     def test_shutdown_drains_handlers_that_need_the_loop(self, cancel_shutdown: bool) -> None:
@@ -359,39 +343,38 @@ class TestNestedSessions:
 
     def test_inner_overrides_outer(self) -> None:
         with session(backend="inline") as outer:
-            assert SessionContext._get() is outer
+            assert SessionContext.get() is outer
             assert outer.backend == "inline"
 
             with session(backend="thread") as inner:
-                assert SessionContext._get() is inner
+                assert SessionContext.get() is inner
                 assert inner.backend == "thread"
 
-            assert SessionContext._get() is outer
+            assert SessionContext.get() is outer
             assert outer.backend == "inline"
 
 
-class TestStopProcessorsErrorHandling:
-    """``_stop_processors`` swallows exceptions to avoid masking user errors."""
+@pytest.mark.parametrize("resource", ["backend manager", "event processor"])
+def test_shutdown_failure_preserves_session_error(
+    resource: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(logging.getLogger("daglite.session"), "handlers", [caplog.handler])
+    with pytest.raises(ValueError, match="session failed"):
+        with session() as ctx:
+            assert ctx.event_processor is not None
+            target, method = (
+                (BackendManager.get_active(), "close")
+                if resource == "backend manager"
+                else (ctx.event_processor, "stop")
+            )
+            stop = getattr(target, method)
 
-    def test_backend_manager_stop_exception_swallowed(self) -> None:
-        from unittest.mock import MagicMock
+            def stop_then_fail() -> None:
+                stop()
+                raise RuntimeError("shutdown failed")
 
-        from daglite.session import _stop_processors
+            monkeypatch.setattr(target, method, stop_then_fail)
+            raise ValueError("session failed")
 
-        ctx = MagicMock()
-        mgr = MagicMock()
-        mgr.close.side_effect = RuntimeError("backend stop failed")
-        # Should not raise
-        _stop_processors(ctx, mgr)
-
-    def test_event_processor_stop_exception_swallowed(self) -> None:
-        from unittest.mock import MagicMock
-
-        from daglite.session import _stop_processors
-
-        ctx = MagicMock()
-        ctx.event_processor = MagicMock()
-        ctx.event_processor.stop.side_effect = RuntimeError("processor stop failed")
-        mgr = MagicMock()
-        # Should not raise
-        _stop_processors(ctx, mgr)
+    assert f"Failed to stop {resource}" in caplog.text
+    assert SessionContext.get() is None

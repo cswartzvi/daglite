@@ -28,7 +28,7 @@ CapturedMeta = dict  # {name, map_index, parent_id}
 
 def _capture() -> CapturedMeta | None:
     """Snapshot the active TaskContext metadata inside a running task."""
-    ctx = TaskContext._get()
+    ctx = TaskContext.get()
     if ctx is None:
         return None
     m = ctx.metadata
@@ -119,14 +119,14 @@ class TestMapWithNesting:
 
         @task(name="leaf")
         def leaf(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             inner_parents.append(ctx.metadata.parent_id)
             return x + 1
 
         @task(name="mapped")
         def mapped(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             outer_indices.append(ctx.metadata.map_index)
             return leaf(x=x)

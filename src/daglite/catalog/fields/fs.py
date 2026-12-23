@@ -5,7 +5,6 @@ from __future__ import annotations
 import collections
 import inspect
 import logging
-import os
 import posixpath
 import re
 from collections.abc import Iterator
@@ -17,6 +16,7 @@ from typing_extensions import override
 
 from daglite.catalog._base import BaseFieldSentinel
 from daglite.catalog._base import CatalogFieldInfo
+from daglite.catalog._base import SubcatalogField
 from daglite.catalog._context import CatalogContext
 from daglite.catalog._context import PathTemplate
 from daglite.catalog._context import collect_format_params as _collect_format_params
@@ -24,7 +24,10 @@ from daglite.catalog._context import is_absolute_path
 from daglite.catalog._logging import display_path as _display_path
 from daglite.catalog._logging import instrument_context
 from daglite.catalog._validation import make_type_adapter
-from daglite.catalog.fields.core import _SubcatalogField
+from daglite.catalog.fields._partition import PartitionField
+from daglite.catalog.fields._partition import fsspec_abspath
+from daglite.catalog.fields._partition import fsspec_glob
+from daglite.catalog.fields._partition import partition_destination_identity
 from daglite.catalog.formats._base import FileFormat
 
 T = TypeVar("T")
@@ -70,7 +73,7 @@ def folder_field(template: str, *, allow_save: bool = True) -> Any:
     return _FolderCatalogField(template, allow_save=allow_save)
 
 
-class _FolderCatalogField(_SubcatalogField):
+class _FolderCatalogField(SubcatalogField):
     """A subcatalog sentinel that composes folder prefixes outside the template key space."""
 
     def __init__(self, template: str, *, allow_save: bool) -> None:
@@ -297,7 +300,9 @@ def partition_field(
     """
     return cast(
         PartitionMap,
-        _PartitionField(pattern, reader=reader, writer=writer, format=format, mode=mode, log=log),
+        _GlobPartitionField(
+            pattern, reader=reader, writer=writer, format=format, mode=mode, log=log
+        ),
     )
 
 
@@ -342,7 +347,7 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
             self._index_path(path)
 
     def _index_path(self, key: K) -> None:
-        self._destination_index[_partition_destination_identity(self._paths[key])].add(key)
+        self._destination_index[partition_destination_identity(self._paths[key])].add(key)
         if self._key_normalizer is None:
             parts = cast(str, key).replace("\\", "/").lstrip("/").split("/")
             for i in range(len(parts)):
@@ -376,7 +381,7 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
                 raise TypeError(f"Creating a partition requires {requirement}")
             path = self._create_path(key)
             canonical = key if self._key_normalizer is not None else cast(K, path)
-            identity = _partition_destination_identity(path)
+            identity = partition_destination_identity(path)
             aliases = self._destination_index.get(identity)
             if aliases:
                 raise ValueError(
@@ -401,7 +406,7 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
         source_path = self._paths.pop(canonical)
         self._cache.pop(canonical, None)
         self._assigned.discard(canonical)
-        identity = _partition_destination_identity(source_path)
+        identity = partition_destination_identity(source_path)
         aliases = self._destination_index[identity]
         aliases.remove(canonical)
         if not aliases:
@@ -546,143 +551,29 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
         return pydantic_core.core_schema.no_info_plain_validator_function(validator)
 
 
-class _PartitionField(BaseFieldSentinel):
-    """Sentinel for glob-based multi-file fields."""
+class _GlobPartitionField(PartitionField):
+    """Discover and export partitions using a glob pattern."""
 
-    _constructor_name = "partition_field"
-
-    def __init__(
-        self,
-        pattern: str,
-        *,
-        reader: Callable[[str], Any] | None,
-        writer: Callable[[Any, str], None] | None,
-        format: FileFormat[str, Any] | None,
-        mode: Literal["read", "write", "both"],
-        log: bool,
-    ) -> None:
-        if format is not None and (reader is not None or writer is not None):
-            raise TypeError(
-                f"{self._constructor_name}() accepts either format=... or reader=/writer=..., "
-                f"not both."
-            )
-        if mode not in ("read", "write", "both"):
-            raise ValueError(
-                f"{self._constructor_name}() mode must be 'read', 'write', or 'both', got {mode!r}."
-            )
-        if mode != "write":
-            if format is None and reader is None:
-                raise TypeError(
-                    f"{self._constructor_name}() requires reader=... or format=... to be specified."
-                )
-            if format is not None and format.reader is None:
-                raise TypeError(
-                    f"{self._constructor_name}() requires format=... to provide a reader."
-                )
-        elif (format.writer if format is not None else writer) is None:
-            raise TypeError(
-                f"{self._constructor_name}() mode='write' requires a writer, "
-                f"directly or via format."
-            )
-        self._pattern = pattern
-        self._reader = reader
-        self._writer = writer
-        self._format = format
-        self._mode = mode
-        self._log = log
-        self._format_params: frozenset[str] = _collect_format_params(pattern)
-        self._format_type: str = self._format.name if self._format is not None else ""
-        self._effective_reader = self._format.reader if self._format is not None else self._reader
-        self._effective_writer = self._format.writer if self._format is not None else self._writer
-        if mode == "read":
-            self._effective_writer = None
-        elif mode == "write":
-            self._effective_reader = None
+    constructor_name = "partition_field"
 
     @override
-    def get_format_params(self, annotation: Any = None) -> frozenset[str]:
-        return self._format_params
-
-    @override
-    def resolve(self, name: str, annotation: Any) -> CatalogFieldInfo:
-        path_spec = self._path_spec(name)
-        reader_fn = self._effective_reader
-        writer_fn = self._effective_writer
-        active_reader = (
-            _wrap_partition_reader(name, self._format_type, reader_fn)
-            if self._log and reader_fn is not None
-            else reader_fn
-        )
-        active_writer = (
-            _wrap_partition_writer(name, self._format_type, writer_fn)
-            if self._log and writer_fn is not None
-            else writer_fn
-        )
-
-        def reader(ctx: CatalogContext) -> PartitionMap[Any, Any]:
-            result = self._read_map(ctx, name, active_reader, active_writer is not None)
-            if self._log:
-                label = f"partition map {name!r} — {len(result)} partitions"
-                with instrument_context(logger, label=label, verb=("loading", "loaded")):
-                    return result
-            return result
-
-        def prepare_write(
-            value: PartitionMap[Any, Any], ctx: CatalogContext, exporting: bool
-        ) -> Callable[[], None]:
-            assert active_writer is not None
-            part_writer = active_writer
-            export_target = self._export_target(value, ctx, name) if exporting else None
-            targets: set[str] = set()
-            pending: list[tuple[Any, str]] = []
-            # Validation may load more partitions. Snapshot the final loaded/assigned entries
-            # and check every destination before any field's writer can run.
-            for key, part_value in value.loaded_items():
-                source = value._paths[key]
-                if export_target is None:
-                    # Source paths were captured when discovering or creating the entry. Do not
-                    # resolve a relative catalog context again after a working-directory change.
-                    target = _fsspec_abspath(source)
-                else:
-                    target = _fsspec_abspath(export_target(key, source))
-                identity = _partition_destination_identity(target)
-                if identity in targets:
-                    raise ValueError(f"Multiple partitions resolve to destination {target!r}")
-                targets.add(identity)
-                pending.append((part_value, target))
-
-            def write() -> None:
-                for part_value, target in pending:
-                    part_writer(part_value, target)
-
-            return write
-
-        def writer(value: PartitionMap[Any, Any], ctx: CatalogContext) -> None:
-            prepare_write(value, ctx, exporting=False)()
-
-        return CatalogFieldInfo(
-            reader=reader,
-            writer=writer if active_writer is not None else None,
-            path=path_spec,
-            prepare_writer=prepare_write if active_writer is not None else None,
-        )
-
-    def _path_spec(self, name: str) -> PathTemplate:
+    def path_spec(self, name: str) -> PathTemplate:
         return PathTemplate(self._pattern, name)
 
-    def _read_map(
+    @override
+    def read_map(
         self,
         context: CatalogContext,
         name: str,
         reader: Callable[[str], Any] | None,
         writable: bool,
     ) -> PartitionMap[Any, Any]:
-        resolved = self._path_spec(name).resolve(context)
-        matched = _fsspec_glob(resolved) if reader is not None else []
-        source_pattern = _fsspec_abspath(resolved)
+        resolved = self.path_spec(name).resolve(context)
+        matched = fsspec_glob(resolved) if reader is not None else []
+        source_pattern = fsspec_abspath(resolved)
         create_path: Callable[[str], str] | None = None
         folder = (
-            _fsspec_abspath(context.folder_prefix or ".")
+            fsspec_abspath(context.folder_prefix or ".")
             if context.folder_prefix is not None
             else None
         )
@@ -699,13 +590,14 @@ class _PartitionField(BaseFieldSentinel):
             create_path=create_path,
         )
 
-    def _export_target(
+    @override
+    def export_target(
         self,
         value: PartitionMap[Any, Any],
         context: CatalogContext,
         name: str,
     ) -> Callable[[Any, str], str]:
-        prefix = _partition_prefix(_fsspec_abspath(self._path_spec(name).resolve(context)))
+        prefix = _partition_prefix(fsspec_abspath(self.path_spec(name).resolve(context)))
 
         def target(key: Any, source: str) -> str:
             relative = (
@@ -792,7 +684,7 @@ class _MergeField(BaseFieldSentinel):
         def reader(ctx: CatalogContext) -> Any:
             assert reader_fn is not None  # For type checker narrowing
             resolved = path_spec.resolve(ctx)
-            matched = _fsspec_glob(resolved)
+            matched = fsspec_glob(resolved)
             label = f"merge field {name!r} ({_display_path(resolved)})"
             if self._log:
                 with instrument_context(logger, label=label, verb=("loading", "loaded")):
@@ -806,26 +698,6 @@ class _MergeField(BaseFieldSentinel):
 
 
 # region Internal
-
-
-def _fsspec_glob(pattern: str) -> list[str]:
-    """Return a sorted list of full path strings matching *pattern* via fsspec."""
-    try:
-        import fsspec
-    except ImportError as exc:
-        raise ImportError(
-            "fsspec is required for partition_field() and merge_field(). "
-            "Install it with: pip install fsspec"
-        ) from exc
-
-    fs, path = fsspec.url_to_fs(pattern)
-    matches = fs.glob(path)
-    protocol = getattr(fs, "protocol", "file")
-    if isinstance(protocol, (list, tuple)):
-        protocol = protocol[0]
-    if protocol in ("file", "local", "abstract"):
-        return sorted(str(m) for m in matches)
-    return sorted(f"{protocol}://{m}" for m in matches)
 
 
 def _glob_prefix(resolved: str, *, fallback: str = "") -> str:
@@ -854,11 +726,6 @@ def _partition_prefix(pattern: str) -> str:
     return _glob_prefix(pattern, fallback=directory)
 
 
-def _partition_destination_identity(path: str) -> str:
-    """Respect local case-insensitivity without folding case-sensitive remote keys."""
-    return path if "://" in path else os.path.normcase(path)
-
-
 def _new_partition_path(key: str, folder: str, pattern: str) -> str:
     """Resolve a literal relative entry under its folder and require it to match the glob."""
     from fsspec.utils import glob_translate
@@ -871,34 +738,11 @@ def _new_partition_path(key: str, folder: str, pattern: str) -> str:
     relative = posixpath.normpath(normalized)
     if relative == ".":
         raise ValueError("New partition keys must name a file")
-    prefix = _fsspec_abspath(folder or ".")
-    path = _fsspec_abspath(prefix + ("" if prefix.endswith("/") else "/") + relative)
+    prefix = fsspec_abspath(folder or ".")
+    path = fsspec_abspath(prefix + ("" if prefix.endswith("/") else "/") + relative)
     if re.fullmatch(glob_translate(pattern), path) is None:
         raise ValueError(f"Partition key {key!r} does not match the declared glob {pattern!r}")
     return path
-
-
-def _fsspec_abspath(path: str) -> str:
-    """
-    Normalize a single path to an absolute string using its fsspec filesystem.
-
-    Mirrors the path-format convention used by `_fsspec_glob`: local paths become
-    absolute POSIX strings; remote paths are returned as `protocol://path`.
-    Partition readers (including empty write-only maps) normalize source patterns here;
-    writers also use it for destinations. Normalization does not discover or read files.
-    """
-    try:
-        import fsspec
-    except ImportError as exc:
-        raise ImportError("fsspec is required for partition fields; install fsspec.") from exc
-
-    fs, resolved = fsspec.url_to_fs(path)
-    protocol = getattr(fs, "protocol", "file")
-    if isinstance(protocol, (list, tuple)):
-        protocol = protocol[0]
-    if protocol in ("file", "local", "abstract"):
-        return str(fs._strip_protocol(path))  # already absolute for LocalFileSystem
-    return f"{protocol}://{resolved}"
 
 
 def _validate_extra_kwargs(
@@ -920,33 +764,3 @@ def _validate_extra_kwargs(
             f"file_field() {kind} does not accept keyword argument(s) {sorted(kwargs)} "
             f"with {positional} positional arguments: {exc}"
         ) from exc
-
-
-def _wrap_partition_reader(
-    name: str, format_type: str, reader: Callable[[str], R]
-) -> Callable[[str], R]:
-    """Wrap a partition reader so each individual partition load is logged."""
-    format_display = f" ({format_type})" if format_type else ""
-
-    def instrumented_reader(path: str) -> R:
-        label = f"partition {name!r}{format_display} at {_display_path(path)}"
-        with instrument_context(logger=logger, label=label, verb=("loading", "loaded")):
-            return reader(path)
-
-    return instrumented_reader
-
-
-def _wrap_partition_writer(
-    name: str,
-    format_type: str,
-    writer: Callable[[R, str], None],
-) -> Callable[[R, str], None]:
-    """Wrap a partition writer so each individual partition save is logged."""
-    format_display = f" ({format_type})" if format_type else ""
-
-    def instrumented_writer(value: R, path: str) -> None:
-        label = f"partition {name!r}{format_display} at {_display_path(path)}"
-        with instrument_context(logger=logger, label=label, verb=("saving", "saved")):
-            writer(value, path)
-
-    return instrumented_writer

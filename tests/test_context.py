@@ -158,8 +158,8 @@ class TestSubmitContext:
 
     def test_submit_context_exposes_map_index(self) -> None:
         with SubmitContext(map_index=7):
-            assert SubmitContext._get() is not None
-            assert SubmitContext._get().map_index == 7  # type: ignore[union-attr]
+            assert SubmitContext.get() is not None
+            assert SubmitContext.get().map_index == 7  # type: ignore[union-attr]
 
 
 class TestContextGuards:

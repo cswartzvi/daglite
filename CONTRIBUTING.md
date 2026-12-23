@@ -235,6 +235,22 @@ def test_task_returns_future():
 - **Simplicity** - Prefer simple, readable code over clever solutions
 - **Comments** - Explain *why*, not *what*
 
+### Module boundaries
+
+A leading underscore on a function or class keeps it local to its defining file.
+A leading underscore on a module marks its contents as internal to Daglite.
+
+| Who needs the name? | Where to define it | Example |
+| --- | --- | --- |
+| One file | Use a leading underscore on the function or class. | `_canonical` in `cache/core.py` |
+| Several Daglite modules | Give the shared function or class an unprefixed name in a private module. | `from daglite._resolvers import resolve_map_index` |
+| Applications | Expose a documented name through the public API. | `from daglite import task` |
+
+Do not import a private function or class from another file, even in tests. Exercise
+it through the behavior of its callers. If a second module needs the helper directly,
+move it to a private module and drop the underscore from the helper's name. It stays
+internal unless Daglite explicitly exports it as part of the public API.
+
 ### Example
 
 ```python

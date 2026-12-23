@@ -9,6 +9,7 @@ from typing import Any, TypedDict
 
 from pluggy import PluginManager
 
+from daglite.plugins._worker import WorkerPluginError
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.base import WorkerPluginProvider
 from daglite.plugins.base import isinstance_event_handler_plugin
@@ -28,16 +29,9 @@ class _DaglitePluginManager(PluginManager):
         self.task_hooks: PluginManager | None = None
 
 
-class _WorkerPluginError(RuntimeError):
-    """A named plugin could not initialize in a process worker."""
-
-
 class _WorkerPluginConfig(TypedDict):
     class_path: str
     config: dict[str, Any]
-
-
-_PLUGIN_MANAGER: _DaglitePluginManager | None = None
 
 
 # region Public API
@@ -128,7 +122,7 @@ def build_plugin_manager(plugins: object | None, registry: EventRegistry) -> Plu
             try:
                 task_plugin = plugin.create_worker_plugin()
             except Exception as exc:
-                raise _WorkerPluginError(
+                raise WorkerPluginError(
                     f"Could not create task component for plugin {name!r}: {exc}"
                 ) from exc
             if isclass(task_plugin) or not isinstance_serializable_plugin(task_plugin):
@@ -197,7 +191,7 @@ def deserialize_plugin_manager(plugin_configs: dict[str, _WorkerPluginConfig]) -
         class_path = entry["class_path"]
         plugin_class = _resolve_class_from_path(class_path)
         if not issubclass_serializable_plugin(plugin_class):
-            raise _WorkerPluginError(
+            raise WorkerPluginError(
                 f"Could not import serializable worker plugin {name!r}: {class_path}"
             )
         try:
@@ -206,7 +200,7 @@ def deserialize_plugin_manager(plugin_configs: dict[str, _WorkerPluginConfig]) -
                 raise TypeError("from_config() must return a serializable task component instance.")
             manager.register(plugin, name=name)
         except Exception as exc:
-            raise _WorkerPluginError(f"Could not initialize worker plugin {name!r}: {exc}") from exc
+            raise WorkerPluginError(f"Could not initialize worker plugin {name!r}: {exc}") from exc
     return manager
 
 
@@ -229,19 +223,12 @@ def reset_global_plugin_manager() -> None:
 # region Helpers
 
 
-def _initialize_plugin_system() -> _DaglitePluginManager:
-    """Initializes hooks for the daglite library."""
-    manager = _create_plugin_manager()
-    global _PLUGIN_MANAGER
-    _PLUGIN_MANAGER = manager
-    return manager
-
-
 def _get_global_plugin_manager() -> _DaglitePluginManager:
-    """Returns initialized global plugin manager or raises an exception."""
-    plugin_manager = _PLUGIN_MANAGER
-    plugin_manager = _initialize_plugin_system() if plugin_manager is None else plugin_manager
-    return plugin_manager
+    """Recreate the global manager on the first use after a reset."""
+    global _PLUGIN_MANAGER
+    if _PLUGIN_MANAGER is None:
+        _PLUGIN_MANAGER = _create_plugin_manager()
+    return _PLUGIN_MANAGER
 
 
 def _create_plugin_manager() -> _DaglitePluginManager:
@@ -262,6 +249,9 @@ def _create_plugin_manager() -> _DaglitePluginManager:
         manager.enable_tracing()
 
     return manager
+
+
+_PLUGIN_MANAGER: _DaglitePluginManager | None = _create_plugin_manager()
 
 
 def _resolve_class_from_path(path: str) -> type[Any] | None:

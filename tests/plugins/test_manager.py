@@ -1,113 +1,86 @@
-"""
-Unit tests for plugin manager functionality.
+"""Plugin registration, configuration and reconstruction tests."""
 
-These tests verify the plugin manager's registration, serialization, and utility functions.
-
-For execution-level plugin integration tests, see tests/integration/test_plugins.py.
-"""
+import logging
+from collections.abc import Iterator
+from uuid import uuid4
 
 import pytest
 
 from daglite.plugins.events import EventRegistry
-from daglite.plugins.manager import _create_plugin_manager
-from daglite.plugins.manager import _get_global_plugin_manager
-from daglite.plugins.manager import _initialize_plugin_system
 from daglite.plugins.manager import build_plugin_manager
+from daglite.plugins.manager import create_null_plugin_manager
 from daglite.plugins.manager import deserialize_plugin_manager
+from daglite.plugins.manager import has_plugin
 from daglite.plugins.manager import register_plugins
+from daglite.plugins.manager import reset_global_plugin_manager
 from daglite.plugins.manager import serialize_plugin_manager
+from daglite.settings import DagliteSettings
+from daglite.settings import get_global_settings
+from daglite.settings import set_global_settings
 from tests.examples.plugins import CounterPlugin
 from tests.examples.plugins import PluginWithTaskHooks
 from tests.examples.plugins import SerializablePlugin
 
 
+@pytest.fixture(autouse=True)
+def _clean_globals() -> Iterator[None]:
+    reset_global_plugin_manager()
+    yield
+    reset_global_plugin_manager()
+
+
 class TestPluginSystem:
-    """Test basic plugin system functionality."""
+    def test_session_manager_dispatches_registered_hooks(self) -> None:
+        counter = CounterPlugin()
+        register_plugins(counter)
+        manager = build_plugin_manager(None, EventRegistry())
+        manager.hook.before_session_start(session_id=uuid4())
+        assert counter.before_session_count == 1
 
-    def test_hooks_initialize_on_import(self) -> None:
-        """Hook manager is initialized when daglite is imported."""
-        hook_manager = _get_global_plugin_manager()
+    def test_reset_is_idempotent(self) -> None:
+        register_plugins(CounterPlugin())
+        reset_global_plugin_manager()
+        reset_global_plugin_manager()
+        assert not has_plugin(CounterPlugin)
+        register_plugins(CounterPlugin())
+        assert has_plugin(CounterPlugin)
 
-        assert hook_manager is not None
-        assert hook_manager.project_name == "daglite"
-
-
-class TestHookManagerFunctions:
-    """Test hook manager utility functions."""
-
-    def test_initialize_hooks_idempotent(self) -> None:
-        """initialize_hooks can be called multiple times safely."""
-        # Already called on import, but should be safe to call again
-        _initialize_plugin_system()
-        _initialize_plugin_system()
-
-        # Manager should still be accessible
-        manager = _get_global_plugin_manager()
-        assert manager is not None
-
-    def test_get_hook_manager_returns_same_instance(self) -> None:
-        """get_hook_manager returns the same global instance."""
-        manager1 = _get_global_plugin_manager()
-        manager2 = _get_global_plugin_manager()
-        assert manager1 is manager2
+    def test_sessions_inherit_the_same_global_plugin(self) -> None:
+        counter = CounterPlugin()
+        register_plugins(counter=counter)
+        first = build_plugin_manager(None, EventRegistry())
+        second = build_plugin_manager(None, EventRegistry())
+        assert first.get_plugin("counter") is second.get_plugin("counter") is counter
 
     def test_register_hooks_validation(self) -> None:
-        """register_hooks validates that hooks are instances."""
-        # Should raise TypeError when passing class instead of instance
         with pytest.raises(
             TypeError, match="daglite expects plugins to be registered as instances"
         ):
-            register_plugins(CounterPlugin)  # Missing ()
+            register_plugins(CounterPlugin)
 
     def test_register_hooks_prevents_duplicates(self) -> None:
-        """register_hooks doesn't register the same instance twice."""
         counter = CounterPlugin()
-        hook_manager = _get_global_plugin_manager()
-
-        # Get initial plugin count
-        initial_count = len(hook_manager.get_plugins())
-
-        # Register twice
         register_plugins(counter)
-        after_first_count = len(hook_manager.get_plugins())
+        register_plugins(counter)
+        manager = build_plugin_manager(None, EventRegistry())
+        assert manager.list_name_plugin() == [("CounterPlugin", counter)]
 
-        register_plugins(counter)  # Should be no-op
-        after_second_count = len(hook_manager.get_plugins())
+    def test_create_plugin_manager_with_tracing_enabled(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        previous = get_global_settings()
+        try:
+            set_global_settings(DagliteSettings(enable_plugin_tracing=True))
+            manager = create_null_plugin_manager()
+        finally:
+            set_global_settings(previous)
 
-        # Should only increase by 1, not 2
-        assert after_first_count == initial_count + 1
-        assert after_second_count == after_first_count
-
-        # Cleanup
-        hook_manager.unregister(counter)
-
-    def test_create_plugin_manager_with_tracing_enabled(self) -> None:
-        """Test plugin manager creation with tracing enabled."""
-        from daglite.settings import DagliteSettings
-        from daglite.settings import set_global_settings
-
-        # Enable tracing in global settings
-        settings = DagliteSettings(enable_plugin_tracing=True)
-        set_global_settings(settings)
-
-        # Create new manager
-        manager = _create_plugin_manager()
-
-        # Verify tracing is enabled (manager should have trace enabled)
-        # Note: We can't directly test if tracing is working without side effects,
-        # but we can verify the manager was created successfully
-        assert manager is not None
-        assert manager.project_name == "daglite"
-
-        # Clean up
-        set_global_settings(DagliteSettings())
+        with caplog.at_level(logging.DEBUG, logger="daglite.plugins.manager"):
+            manager.hook.before_session_start(session_id=uuid4())
+        assert "before_session_start" in caplog.text
 
 
 class TestPluginPlacement:
-    @pytest.fixture(autouse=True)
-    def _clean_globals(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("daglite.plugins.manager._PLUGIN_MANAGER", None)
-
     def test_coordinator_plugins_stay_in_session(self) -> None:
         plugin = object()
         register_plugins(local=plugin)

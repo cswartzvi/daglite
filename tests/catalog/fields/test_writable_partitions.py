@@ -35,7 +35,7 @@ class TestWritablePartitions:
     ):
         from daglite.catalog.fields import fs
 
-        monkeypatch.setattr(fs, "_fsspec_glob", lambda path: pytest.fail("discovery ran"))
+        monkeypatch.setattr(fs, "fsspec_glob", lambda path: pytest.fail("discovery ran"))
         source = tmp_path / "source"
         destination = tmp_path / "export"
         project = Project.load({"base": str(source)})

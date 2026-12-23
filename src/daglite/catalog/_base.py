@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from inspect import getattr_static
 from typing import Any, ClassVar, Literal
 
-from typing_extensions import Self
+from typing_extensions import Self, override
 
 from daglite.catalog._context import CatalogContext
 from daglite.catalog._field import BaseFieldSentinel
 from daglite.catalog._field import CatalogFieldInfo
 from daglite.catalog._validation import make_type_adapter
-from daglite.catalog._validator import _VALIDATOR_META_ATTR
+from daglite.catalog._validator import VALIDATOR_META_ATTR
 from daglite.catalog._validator import CatalogValidatorInfo
 from daglite.integrations._pydantic import TypeAdapter
 
@@ -92,7 +92,7 @@ class Catalog:
                     if v not in existing:
                         existing.append(v)
         for attr_val in vars(cls).values():
-            for v_info in getattr(attr_val, _VALIDATOR_META_ATTR, []):
+            for v_info in getattr(attr_val, VALIDATOR_META_ATTR, []):
                 lst = validator_map.setdefault(v_info.field, [])
                 if v_info not in lst:
                     lst.append(v_info)
@@ -691,3 +691,35 @@ def _get_catalog_type_hints(cls: type[Any]) -> dict[str, Any]:
             f"Import referenced types outside TYPE_CHECKING blocks or provide a runtime-visible "
             f"alias. Original error: {exc}"
         ) from exc
+
+
+class SubcatalogField(BaseFieldSentinel):
+    """Sentinel for a nested catalog field that inherits the parent context directly."""
+
+    def __init__(self, *, allow_save: bool = True) -> None:
+        self._allow_save = allow_save
+
+    @override
+    def get_format_params(self, annotation: Any = None) -> frozenset[str]:
+        if (
+            annotation is not None
+            and isinstance(annotation, type)
+            and issubclass(annotation, Catalog)
+        ):
+            return annotation.__catalog_params__
+        return frozenset()
+
+    def resolve(self, name: str, annotation: Any) -> CatalogFieldInfo:
+        if not (isinstance(annotation, type) and issubclass(annotation, Catalog)):
+            raise TypeError(
+                f"Subcatalog field '{name}' requires a Catalog subclass annotation, "
+                f"got {annotation!r}."
+            )
+        catalog_cls = annotation
+        allow_save = self._allow_save
+
+        def reader(context: CatalogContext) -> Any:
+            # Pass both parameters and folder state explicitly when loading a child.
+            return catalog_cls._load(context, allow_save=allow_save)
+
+        return CatalogFieldInfo(reader=reader, allow_save=allow_save)

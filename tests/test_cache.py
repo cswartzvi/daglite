@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from daglite.cache.core import CACHE_MISS
-from daglite.cache.core import _canonical
 from daglite.cache.core import default_cache_hash
 from daglite.cache.store import CacheStore
 
@@ -138,8 +137,7 @@ class TestCacheStoreIsLocal:
     def test_custom_driver_not_local(self) -> None:
         driver = MagicMock()
         driver.is_local = False
-        store = CacheStore.__new__(CacheStore)
-        store._driver = driver
+        store = CacheStore(driver)
         assert store.is_local is False
 
 
@@ -150,8 +148,8 @@ class TestCacheStoreCorruption:
             hash_key = "aabbccdd11223344"
             store.put(hash_key, 42)
 
-            data_key = store._hash_to_key(hash_key)
-            (Path(td) / f"{data_key}.meta.json").write_text("not valid json !!!")
+            assert store.get(hash_key) == 42
+            (Path(td) / "aa" / "bbccdd11223344.meta.json").write_text("not valid json !!!")
             assert store.get(hash_key) is CACHE_MISS
 
     def test_corrupted_data_returns_miss(self) -> None:
@@ -160,8 +158,8 @@ class TestCacheStoreCorruption:
             hash_key = "aabbccdd55667788"
             store.put(hash_key, 42)
 
-            data_key = store._hash_to_key(hash_key)
-            (Path(td) / data_key).write_bytes(b"not a pickle")
+            assert store.get(hash_key) == 42
+            (Path(td) / "aa" / "bbccdd55667788").write_bytes(b"not a pickle")
             assert store.get(hash_key) is CACHE_MISS
 
 
@@ -170,33 +168,45 @@ class TestCacheStoreKeyValidation:
         with tempfile.TemporaryDirectory() as td:
             store = CacheStore(td)
             with pytest.raises(ValueError, match="at least 3 characters"):
-                store._hash_to_key("ab")
+                store.get("ab")
 
     def test_non_hex_key_raises(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             store = CacheStore(td)
             with pytest.raises(ValueError, match="hexadecimal digest"):
-                store._hash_to_key("gghhii")
+                store.get("gghhii")
 
 
-class TestCanonical:
-    """``_canonical`` normalizes containers for stable hashing."""
+class TestContainerHashing:
+    """Equal mappings and sets hash consistently while sequence order matters."""
 
-    def test_dict_sorted(self) -> None:
-        assert _canonical({"b": 2, "a": 1}) == [("a", 1), ("b", 2)]
+    @pytest.mark.parametrize(
+        ("left", "right"),
+        [
+            ({"b": 2, "a": 1}, {"a": 1, "b": 2}),
+            (set([1, 9, 17]), set([17, 9, 1])),
+            ({"x": [{"b": 2, "a": 1}]}, {"x": [{"a": 1, "b": 2}]}),
+        ],
+    )
+    def test_unordered_inputs(self, left: object, right: object) -> None:
+        def fn(x: object) -> object:
+            return x
 
-    def test_set_sorted(self) -> None:
-        assert _canonical({3, 1, 2}) == [1, 2, 3]
+        assert default_cache_hash(fn, {"x": left}) == default_cache_hash(fn, {"x": right})
 
-    def test_list_preserved(self) -> None:
-        assert _canonical([3, 1, 2]) == [3, 1, 2]
+    @pytest.mark.parametrize(
+        ("left", "right"),
+        [
+            ([3, 1, 2], [1, 2, 3]),
+            ((3, 1, 2), (1, 2, 3)),
+            ((3, 1, 2), [3, 1, 2]),
+        ],
+    )
+    def test_sequence_order_and_type(self, left: object, right: object) -> None:
+        def fn(x: object) -> object:
+            return x
 
-    def test_tuple_preserved(self) -> None:
-        assert _canonical((3, 1, 2)) == (3, 1, 2)
-
-    def test_nested(self) -> None:
-        result = _canonical({"x": [1, {2, 3}]})
-        assert isinstance(result, list)
+        assert default_cache_hash(fn, {"x": left}) != default_cache_hash(fn, {"x": right})
 
 
 class TestDefaultCacheHash:

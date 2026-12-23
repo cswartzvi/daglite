@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 
+from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite._context import TaskContext
@@ -20,6 +21,7 @@ from daglite.tasks import AsyncTaskStream
 from daglite.tasks import SyncTask
 from daglite.tasks import SyncTaskStream
 
+from .examples.plugins import ParameterCapturePlugin
 from .examples.plugins import SerializablePlugin
 from .examples.tasks import add
 from .examples.tasks import async_add
@@ -104,50 +106,68 @@ class TestTaskProperties:
 
 
 class TestResolveName:
-    """``_resolve_name`` handles templates and map_index correctly."""
+    """Task hooks receive names resolved from inputs and map indices."""
 
-    def test_plain_name_no_index(self) -> None:
-        assert add._resolve_name({"x": 1, "y": 2}) == "add"
+    @pytest.fixture
+    def capture(self) -> Iterator[ParameterCapturePlugin]:
+        plugin = ParameterCapturePlugin()
+        with session(backend="inline", plugins=plugin):
+            yield plugin
 
-    def test_plain_name_with_index_appends_suffix(self) -> None:
-        assert add._resolve_name({"x": 1, "y": 2}, map_index=3) == "add[3]"
+    def test_plain_name_no_index(self, capture: ParameterCapturePlugin) -> None:
+        add(1, 2)
+        assert capture.node_starts[0]["metadata"].name == "add"
 
-    def test_template_name_no_index(self) -> None:
+    def test_plain_name_with_index_appends_suffix(self, capture: ParameterCapturePlugin) -> None:
+        map_tasks(add, [1, 2], [3, 4])
+        assert [event["metadata"].name for event in capture.node_starts] == ["add[0]", "add[1]"]
+
+    def test_template_name_no_index(self, capture: ParameterCapturePlugin) -> None:
         @task(name="compute_{x}")
         def templated(x: int) -> int:
             return x * 10
 
-        assert templated._resolve_name({"x": 42}) == "compute_42"
+        templated(42)
+        assert capture.node_starts[0]["metadata"].name == "compute_42"
 
-    def test_template_name_with_index_appends_suffix(self) -> None:
+    def test_template_name_with_index_appends_suffix(self, capture: ParameterCapturePlugin) -> None:
         """Template that does NOT use {map_index} should still get [i] suffix."""
 
         @task(name="compute_{x}")
         def templated(x: int) -> int:
             return x * 10
 
-        assert templated._resolve_name({"x": 42}, map_index=0) == "compute_42[0]"
+        map_tasks(templated, [42])
+        assert capture.node_starts[0]["metadata"].name == "compute_42[0]"
 
-    def test_template_consuming_map_index_skips_suffix(self) -> None:
+    def test_template_consuming_map_index_skips_suffix(
+        self, capture: ParameterCapturePlugin
+    ) -> None:
         """When the template already uses {map_index}, no redundant [i] suffix."""
 
         @task(name="item_{map_index}")
         def indexed(x: int) -> int:
             return x
 
-        assert indexed._resolve_name({"x": 1}, map_index=7) == "item_7"
+        map_tasks(indexed, [10, 20])
+        assert [event["metadata"].name for event in capture.node_starts] == ["item_0", "item_1"]
 
 
 class TestBindArgs:
-    """``_bind_args`` returns kwargs dict when ``signature.bind`` fails."""
+    """Failed calls retain their original keyword arguments in error metadata."""
 
     def test_extra_kwargs_fallback(self) -> None:
         @task
         def strict_fn(a: int) -> int:
             return a
 
-        result = strict_fn._bind_args((), {"a": 1, "b": 2, "c": 3})
-        assert result == {"a": 1, "b": 2, "c": 3}
+        capture = ParameterCapturePlugin()
+        inputs: dict[str, int] = {"a": 1, "b": 2, "c": 3}
+        with session(plugins=capture), pytest.raises(TaskError) as exc:
+            strict_fn(**inputs)
+
+        assert isinstance(exc.value.__cause__, TypeError)
+        assert capture.node_errors[0]["metadata"].inputs == inputs
 
 
 class TestDecoratorEdgeCases:
@@ -156,7 +176,7 @@ class TestDecoratorEdgeCases:
     def test_rejects_class(self) -> None:
         with pytest.raises(TypeError, match="callable functions"):
 
-            @task  # type: ignore[arg-type]
+            @task
             class NotAFunction:
                 pass
 
@@ -233,7 +253,7 @@ class TestParentTracking:
             @task(name="top")
             def top(x: int) -> int:
                 nonlocal ctx_data
-                ctx = TaskContext._get()
+                ctx = TaskContext.get()
                 assert ctx is not None
                 ctx_data = {"parent_id": ctx.metadata.parent_id}
                 return x
@@ -249,14 +269,14 @@ class TestParentTracking:
 
         @task(name="inner")
         def inner(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             inner_parents.append(ctx.metadata.parent_id)
             return x * 2
 
         @task(name="outer")
         def outer(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             outer_ids.append(ctx.metadata.id)
             return inner(x=x)
@@ -274,14 +294,14 @@ class TestParentTracking:
 
         @task(name="c")
         def c(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             parents.append(ctx.metadata.parent_id)
             return x
 
         @task(name="b")
         def b(x: int) -> int:
-            ctx = TaskContext._get()
+            ctx = TaskContext.get()
             assert ctx is not None
             parents.append(ctx.metadata.parent_id)
             return c(x=x)

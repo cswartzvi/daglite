@@ -1,5 +1,7 @@
 """Unit tests for daglite settings configuration."""
 
+import pytest
+
 from daglite.settings import DagliteSettings
 from daglite.settings import get_global_settings
 from daglite.settings import set_global_settings
@@ -16,8 +18,6 @@ class TestDagliteSettings:
 
     def test_settings_immutable(self) -> None:
         """Settings are frozen (immutable)."""
-        import pytest
-
         settings = DagliteSettings()
         with pytest.raises(Exception):  # FrozenInstanceError in dataclasses
             settings.max_backend_threads = 100  # type: ignore
@@ -52,45 +52,19 @@ class TestGlobalSettings:
 class TestSettingsEnvironmentVariables:
     """Test settings from environment variables."""
 
-    def test_env_get_bool_true_values(self, monkeypatch) -> None:
-        """Test _env_get_bool with various true values."""
-        from daglite.settings import _env_get_bool
+    @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "YES"])
+    def test_plugin_tracing_enabled(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+        monkeypatch.setenv("DAGLITE_TRACE_HOOKS", value)
+        assert DagliteSettings().enable_plugin_tracing is True
 
-        monkeypatch.setenv("TEST_VAR", "1")
-        assert _env_get_bool("TEST_VAR") is True
+    @pytest.mark.parametrize("value", ["0", "false", "no"])
+    def test_plugin_tracing_disabled(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+        monkeypatch.setenv("DAGLITE_TRACE_HOOKS", value)
+        assert DagliteSettings().enable_plugin_tracing is False
 
-        monkeypatch.setenv("TEST_VAR", "true")
-        assert _env_get_bool("TEST_VAR") is True
-
-        monkeypatch.setenv("TEST_VAR", "TRUE")
-        assert _env_get_bool("TEST_VAR") is True
-
-        monkeypatch.setenv("TEST_VAR", "yes")
-        assert _env_get_bool("TEST_VAR") is True
-
-        monkeypatch.setenv("TEST_VAR", "YES")
-        assert _env_get_bool("TEST_VAR") is True
-
-    def test_env_get_bool_false_values(self, monkeypatch) -> None:
-        """Test _env_get_bool with false values."""
-        from daglite.settings import _env_get_bool
-
-        monkeypatch.setenv("TEST_VAR", "0")
-        assert _env_get_bool("TEST_VAR") is False
-
-        monkeypatch.setenv("TEST_VAR", "false")
-        assert _env_get_bool("TEST_VAR") is False
-
-        monkeypatch.setenv("TEST_VAR", "no")
-        assert _env_get_bool("TEST_VAR") is False
-
-    def test_env_get_bool_default(self) -> None:
-        """Test _env_get_bool returns default when not set."""
-        from daglite.settings import _env_get_bool
-
-        # Use a unique name unlikely to be set
-        assert _env_get_bool("DAGLITE_NONEXISTENT_VAR_123", default=False) is False
-        assert _env_get_bool("DAGLITE_NONEXISTENT_VAR_123", default=True) is True
+    def test_plugin_tracing_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("DAGLITE_TRACE_HOOKS", raising=False)
+        assert DagliteSettings().enable_plugin_tracing is False
 
     def test_settings_persist_across_calls(self) -> None:
         """Global settings persist across multiple get_global_settings calls."""
