@@ -236,8 +236,9 @@ def _make_backend_callable(func: Callable[..., Any], func_name: str) -> Callable
 
 
 async def _async_indexed_call(task: Callable[..., Any], index: int, args: tuple[Any, ...]) -> Any:
-    """Await *task* with a `SubmitContext` carrying the `map_index`."""
-    with SubmitContext(map_index=index):
+    """Gather assigns a new index but runs on the enclosing submission's backend."""
+    outer = SubmitContext.get()
+    with SubmitContext(map_index=index, backend=outer.backend if outer is not None else None):
         if getattr(task, "is_generator", False):
             return [item async for item in task(*args)]
         return await task(*args)

@@ -27,8 +27,10 @@ from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.plugins import hook
 from daglite.settings import DagliteSettings
+from daglite.tasks import TaskMetadata
 from tests.examples.tasks import async_broken_stream
 from tests.examples.tasks import async_count_up
+from tests.examples.tasks import async_double
 from tests.examples.tasks import broken_stream
 from tests.examples.tasks import count_up
 from tests.examples.tasks import double
@@ -83,6 +85,32 @@ def test_mapped_events_identify_the_worker_and_reach_one_coordinator_thread(back
             assert record.map_index == index
             assert (record.backend, record.process_id, record.thread_id) == (backend, pid, tid)
         assert records[-1].duration is not None and records[-1].duration >= 0
+
+
+def test_nested_gather_keeps_thread_backend_and_assigns_child_indices() -> None:
+    hooks: dict[UUID, tuple[str, int | None, int]] = {}
+
+    class Observer(_Observer):
+        @hook.before_task
+        def before(self, metadata: TaskMetadata) -> None:
+            hooks[metadata.id] = (metadata.backend, metadata.map_index, get_ident())
+
+    @task
+    async def parent(value: int) -> list[int]:
+        return await gather_tasks(async_double, [value, value + 1])
+
+    observer = Observer()
+    with session(backend="inline", plugins=observer):
+        map_tasks(parent, [10], backend="thread")
+
+    start = observer.events[0]
+    assert start.thread_id != get_ident()
+    children = [e for e in observer.events if e.parent_id == start.task_id]
+    assert len(children) == 4
+    assert {e.map_index for e in children} == {0, 1}
+    for child in children:
+        assert (child.backend, child.thread_id) == ("thread", start.thread_id)
+        assert hooks[child.task_id] == ("thread", child.map_index, start.thread_id)
 
 
 def test_failing_observer_cannot_repeat_nested_work() -> None:
