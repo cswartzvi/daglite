@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from ctypes import c_bool
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -83,7 +84,7 @@ class TestWorkerLogHandler:
     ) -> None:
         queue = Mock()
         queue.put_nowait.side_effect = OSError("queue closed")
-        handler = WorkerLogHandler(WorkerSender(queue).send)
+        handler = WorkerLogHandler(WorkerSender(queue, c_bool()).send)
         worker_logger = logging.getLogger("daglite")
         monkeypatch.setattr(worker_logger, "handlers", [])
         monkeypatch.setattr(worker_logger, "propagate", True)

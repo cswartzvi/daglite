@@ -6,6 +6,7 @@ import logging
 import pickle
 from asyncio import CancelledError
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import c_bool
 from queue import Queue
 from threading import Event
 from threading import get_ident
@@ -20,18 +21,23 @@ from daglite._transport import WorkerSender
 def test_local_and_worker_messages_share_a_consumer() -> None:
     received: list[tuple[object, int]] = []
     transport = Transport(lambda message: received.append((message, get_ident())))
-    manager = Mock()
-    manager.Queue.return_value = Queue()
+    queue: Queue[bytes] = Queue()
+    failed = c_bool()
+    worker = WorkerSender(queue, failed)
     transport.start()
     try:
-        with transport.worker_sender(manager) as worker:
-            transport.dispatch("local-one")
-            worker.send("worker-one")
-            transport.dispatch("local-two")
-            worker.send("worker-two")
+        transport.start()  # Repeated startup must keep the same consumer.
+        source = transport.add_source(queue, failed)
+        assert source is not None
+        transport.dispatch("local-one")
+        worker.send("worker-one")
+        transport.dispatch("local-two")
+        worker.send("worker-two")
+        transport.remove_source(source)
     finally:
         transport.stop()
 
+    assert not failed.value
     (consumer,) = {thread for _, thread in received}
     assert consumer != get_ident()
     names = [name for name, _ in received]
@@ -70,7 +76,7 @@ def test_local_queue_grows_during_a_burst_and_drains_before_shutdown() -> None:
     assert handled == list(range(4096))
 
 
-def test_local_dispatch_after_shutdown_reports_the_failure(
+def test_closed_transport_rejects_local_messages_and_new_sources(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     received: list[object] = []
@@ -78,6 +84,8 @@ def test_local_dispatch_after_shutdown_reports_the_failure(
     transport.start()
     transport.stop()
     transport.dispatch("too late")
+    with pytest.raises(RuntimeError, match="Transport is closed"):
+        transport.add_source(Queue(), c_bool())
     assert received == []
     assert "Could not enqueue notification" in caplog.text
     assert "Transport is closed" in caplog.text
@@ -89,7 +97,8 @@ def test_bad_worker_data_does_not_interrupt_delivery(caplog: pytest.LogCaptureFi
     worker: Queue[object] = Queue()
     transport.start()
     try:
-        source = transport.add_source(worker)
+        source = transport.add_source(worker, c_bool())
+        assert source is not None
         worker.put("not bytes")
         worker.put(b"invalid")
         worker.put(pickle.dumps("valid"))
@@ -105,7 +114,7 @@ def test_worker_send_failures_leave_accepted_messages_intact(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     worker: Queue[bytes] = Queue()
-    sender = WorkerSender(worker)
+    sender = WorkerSender(worker, c_bool())
     sender.send("first")
     sender.send({"callback": lambda: None})
     sender.send("last")
@@ -122,20 +131,23 @@ def test_disconnected_worker_does_not_prevent_other_sources_draining(
     transport = Transport(received.append)
     disconnected = Mock()
     disconnected.get_nowait.side_effect = EOFError
+    failed, healthy = c_bool(), c_bool()
     worker: Queue[bytes] = Queue()
     transport.start()
     try:
-        source = transport.add_source(disconnected)
-        transport.add_source(worker)
+        source = transport.add_source(disconnected, failed)
+        assert source is not None
+        transport.add_source(worker, healthy)
         transport.remove_source(source)
-        WorkerSender(worker).send("healthy")
+        WorkerSender(worker, healthy).send("healthy")
     finally:
         transport.stop()
     assert received == ["healthy"]
+    assert failed.value and not healthy.value
     assert "transport closed before it drained" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [OSError, CancelledError])
+@pytest.mark.parametrize("failure", [OSError, CancelledError, SystemExit])
 def test_delivery_and_diagnostic_failures_do_not_abort_drain(
     monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
 ) -> None:
@@ -152,3 +164,36 @@ def test_delivery_and_diagnostic_failures_do_not_abort_drain(
 
     diagnostics.assert_called_once()
     assert [call.args[0] for call in deliver.call_args_list] == ["raises", "after"]
+
+
+def test_consumer_failure_releases_sources_even_when_diagnostics_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("daglite._transport")
+    monkeypatch.setattr(logger, "exception", Mock(side_effect=SystemExit))
+    monkeypatch.setattr(logger, "error", Mock(side_effect=SystemExit))
+    transport = Transport(Mock())
+    transport.start()
+    worker: Queue[bytes] = Queue()
+    failed = c_bool()
+    source = transport.add_source(worker, failed)
+    assert source is not None
+    finished = transport._sources[source].finished
+    faulty = Mock()
+    faulty.get_nowait.side_effect = RuntimeError("consumer failed")
+    try:
+        transport.add_source(faulty, c_bool())
+        assert finished.wait(timeout=5)
+        assert failed.value
+        transport.dispatch("too late")
+        WorkerSender(worker, failed).send("too late")
+        assert transport._local.empty()
+        assert worker.empty()
+        late = c_bool()
+        assert transport.add_source(Queue(), late) is None
+        assert late.value
+    finally:
+        transport.stop()
+
+    with pytest.raises(RuntimeError, match="failed transport"):
+        transport.start()

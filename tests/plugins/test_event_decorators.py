@@ -6,6 +6,7 @@ import logging
 import pickle
 from asyncio import CancelledError
 from collections.abc import Iterator
+from ctypes import c_bool
 from functools import partial
 from importlib.util import find_spec
 from queue import Queue
@@ -74,10 +75,12 @@ def test_catalog_only_subscriber_skips_task_snapshots(monkeypatch: pytest.Monkey
     assert received == []
 
 
-@pytest.mark.parametrize("broken_logging", [False, True])
-@pytest.mark.parametrize("failure", [ValueError, CancelledError])
+@pytest.mark.parametrize("logging_failure", [None, OSError, SystemExit])
+@pytest.mark.parametrize("failure", [ValueError, CancelledError, SystemExit])
 def test_named_observers_keep_registration_order_after_failure(
-    broken_logging: bool, failure: type[BaseException], monkeypatch: pytest.MonkeyPatch
+    logging_failure: type[BaseException] | None,
+    failure: type[BaseException],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = []
     diagnostics = []
@@ -95,8 +98,8 @@ def test_named_observers_keep_registration_order_after_failure(
     class Diagnostics(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
             diagnostics.append(self.format(record))
-            if broken_logging:
-                raise OSError("log file unavailable")
+            if logging_failure is not None:
+                raise logging_failure("log file unavailable")
 
     logger = logging.getLogger("daglite.plugins")
     monkeypatch.setattr(logger, "handlers", [Diagnostics(logging.ERROR)])
@@ -115,6 +118,16 @@ def test_named_observers_keep_registration_order_after_failure(
     assert calls == [(label, record.task_id) for record in records for label in "ABC"]
     assert len(diagnostics) == 2
     assert all("observer failed" in message for message in diagnostics)
+
+
+def test_system_exit_from_a_synchronous_hook_reaches_the_caller() -> None:
+    class Plugin:
+        @hook.before_task
+        def stop(self) -> None:
+            raise SystemExit("stop task")
+
+    with session(plugins=Plugin()), pytest.raises(SystemExit, match="stop task"):
+        double(3)
 
 
 def test_subscriber_without_qualname_logs_callable_type_and_error(
@@ -189,7 +202,8 @@ def test_worker_messages_reach_original_observers_without_serializing_their_stat
         worker = deserialize_plugin_manager(pickle.loads(pickle.dumps(configs)))
         assert isinstance(worker.get_plugin("mixed"), SerializablePlugin)
         queue: Queue[bytes] = Queue()
-        source = ctx._transport.add_source(queue)
+        source = ctx._transport.add_source(queue, c_bool())
+        assert source is not None
         task = _task(ctx.session_id)
         queue.put(pickle.dumps(_catalog(ctx.session_id)))
         queue.put(pickle.dumps(task))

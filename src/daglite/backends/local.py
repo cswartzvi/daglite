@@ -18,11 +18,11 @@ from typing_extensions import override
 
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
+from daglite._transport import WorkerSender
 from daglite.backends.base import Backend
 from daglite.plugins._worker import WorkerPluginError
 
 if TYPE_CHECKING:
-    from daglite._transport import WorkerSender
     from daglite.logging._worker import WorkerLogLevels
 
 _process_plugin_error: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -133,6 +133,8 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
+        from ctypes import c_bool
+
         from daglite.logging._worker import snapshot_worker_log_levels
 
         assert self._session is not None
@@ -143,21 +145,35 @@ class ProcessBackend(Backend):
         with ExitStack() as cleanup:
             # Stop the pool, drain the shared queue, then release the queue server.
             manager = cleanup.enter_context(self._mp_context.Manager())
-            sender = cleanup.enter_context(self._session._transport.worker_sender(manager))
+            queue = manager.Queue()
+            # Only the coordinator writes this flag. A worker killed mid-check
+            # cannot leave a lock held, as it could with multiprocessing.Event.
+            failed = self._mp_context.RawValue(c_bool)
             publisher = self._session._task_publisher
             payload = _ProcessPayload(
                 context_data=context_data,
-                sender=sender,
+                sender=WorkerSender(queue, failed),
                 task_session_id=publisher.session_id if publisher is not None else None,
                 log_levels=log_levels,
             )
 
-            self._executor = ProcessPoolExecutor(
+            executor = ProcessPoolExecutor(
                 max_workers=self._settings.max_parallel_processes,
                 mp_context=self._mp_context,
                 initializer=_process_initializer,
                 initargs=(payload,),
             )
+            # Workers start on first submission. A failed constructor must never
+            # wait on a consumer callback while the backend manager lock is held.
+            transport = self._session._transport
+            try:
+                source_id = transport.add_source(queue, failed)
+            except BaseException:
+                executor.shutdown(wait=True)
+                raise
+            if source_id is not None:
+                cleanup.callback(transport.remove_source, source_id)
+            self._executor = executor
             self._queue_cleanup = cleanup.pop_all()
 
     def _start_bare(self) -> None:  # pragma: no cover - bare process backend

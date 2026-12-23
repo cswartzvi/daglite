@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future
+from ctypes import c_bool
+from queue import Empty
 from threading import Event
 from threading import get_ident
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,11 +16,13 @@ from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite.backends.manager import BackendManager
+from daglite.exceptions import TaskError
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.plugins import hook
 from daglite.settings import DagliteSettings
+from tests.examples.tasks import broken
 
 
 @task
@@ -121,6 +126,82 @@ def test_worker_queue_preserves_a_burst_of_logs_and_events_in_order(
     assert received == [
         message for i in values for message in ("started", f"worker {i}", "completed")
     ]
+
+
+def test_system_exit_during_replay_preserves_later_logs_and_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[str] = []
+
+    class Handler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            message = record.getMessage()
+            received.append(message)
+            if message == "worker 1":
+                raise SystemExit("handler exited")
+
+    class Observer:
+        @event.task
+        def observe(self, event: TaskEvent) -> None:
+            received.append(event.phase)
+
+    logger = logging.getLogger("example.worker")
+    monkeypatch.setattr(logger, "handlers", [Handler()])
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "level", logging.WARNING)
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=None)
+    with session(plugins=Observer(), settings=settings, backend="process"):
+        assert map_tasks(_log_and_double, [1, 2]) == [2, 4]
+
+    assert received == ["started", "worker 1", "completed", "started", "worker 2", "completed"]
+
+
+def test_failed_consumer_stops_worker_reporting_and_preserves_task_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    observed: list[str] = []
+    completed = Event()
+
+    class Observer:
+        @event.task
+        def record(self, event: TaskEvent) -> None:
+            observed.append(event.phase)
+            if event.phase == "completed":
+                completed.set()
+
+        @hook.after_session_end
+        def finish(self) -> None:
+            observed.append("end")
+
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=None)
+    with pytest.raises(TaskError, match="boom"):
+        with session(plugins=Observer(), settings=settings, backend="process") as ctx:
+            assert map_tasks(_log_and_double, [1]) == [2]
+            assert completed.wait(timeout=5)
+            (source,) = ctx._transport._sources.values()
+            # A failure in the consumer loop itself, outside the callback guards.
+            faulty = Mock()
+            faulty.get_nowait.side_effect = RuntimeError("consumer crashed")
+            consumer = ctx._transport._thread
+            assert consumer is not None
+            ctx._transport.add_source(faulty, c_bool())
+            consumer.join(timeout=5)
+            assert not consumer.is_alive()
+            assert source.failed.value
+
+            assert map_tasks(_log_and_double, [2, 3]) == [4, 6]
+            with pytest.raises(Empty):
+                source.queue.get_nowait()
+            # A pool created after the failure should still be able to compute.
+            BackendManager.get_active().stop()
+            assert map_tasks(_log_and_double, [4]) == [8]
+            assert not ctx._transport._sources
+            broken(4)
+
+    assert observed == ["started", "completed", "end"]
+    assert "Transport consumer stopped unexpectedly" in caplog.text
+    assert "consumer crashed" in caplog.text
+    assert "Notification delivery is incomplete" in caplog.text
 
 
 def test_replay_cannot_stop_its_own_process_backend(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import logging
-import queue
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from os import _exit
 from os import getpid
+from queue import Queue
+from threading import Event
 from types import SimpleNamespace
-from typing import Any
+from unittest.mock import MagicMock
+from unittest.mock import Mock
 
 import pytest
 
 from daglite._resolvers import resolve_map_index
 from daglite.backends.manager import BackendManager
-from daglite.logging._worker import WorkerLog
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.session import session
@@ -84,46 +85,57 @@ class TestProcessSubmission:
                     backend.submit(_boom, (1,), map_index=9).result(timeout=10)
                 assert worker.submit(resolve_map_index).result(timeout=10) is None
 
-    def test_failed_process_start_drains_the_shared_queue(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize("fail_at", ["executor", "attach"])
+    def test_failed_process_start_releases_resources_without_waiting_for_callbacks(
+        self, monkeypatch: pytest.MonkeyPatch, fail_at: str
     ) -> None:
-        closed: list[bool] = []
-        queues: list[queue.Queue[object]] = []
+        entered, release, resumed = Event(), Event(), Event()
 
-        class TrackedManager:
-            def __enter__(self):
-                return self
+        class Observer:
+            @event.task
+            def pause(self, event: TaskEvent) -> None:
+                if event.phase == "started":
+                    entered.set()
+                    release.wait(timeout=5)
+                    resumed.set()
 
-            def __exit__(self, *args) -> None:
-                assert not ctx._transport._sources
-                assert "pool startup" in caplog.messages
-                closed.append(True)
+        queue_manager = MagicMock()
+        queue_manager.__enter__.return_value = queue_manager
+        queue_manager.Queue.return_value = Queue()
+        context = SimpleNamespace(Manager=lambda: queue_manager, RawValue=Mock())
+        executor = Mock()
+        monkeypatch.setattr("multiprocessing.get_context", lambda method: context)
+        monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", executor)
 
-            def Queue(self) -> queue.Queue[object]:
-                queues.append(queue.Queue())
-                return queues[-1]
+        with session(plugins=Observer()) as ctx:
+            attach = Mock(wraps=ctx._transport.add_source)
+            monkeypatch.setattr(ctx._transport, "add_source", attach)
+            failure = ValueError(f"failed at {fail_at}")
+            if fail_at == "executor":
+                executor.side_effect = failure
+            else:
+                attach.side_effect = failure
 
-        def fail_to_start_pool(**kwargs: Any) -> None:
-            (payload,) = kwargs["initargs"]
-            payload.sender.send(
-                WorkerLog(
-                    {"name": "test.startup", "levelno": logging.WARNING, "msg": "pool startup"}
-                )
-            )
-            raise ValueError("cannot start worker pool")
+            # Startup holds the manager lock. A callback may need that same lock to finish.
+            try:
+                double(1)
+                assert entered.wait(timeout=5)
+                with pytest.raises(ValueError) as exc:
+                    BackendManager.get_active().get("process")
+                assert exc.value is failure
+                assert not resumed.is_set()
+            finally:
+                release.set()
 
-        monkeypatch.setattr(
-            "multiprocessing.get_context", lambda method: SimpleNamespace(Manager=TrackedManager)
-        )
-        monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
-
-        with session() as ctx:
-            mgr = BackendManager.get_active()
-            with pytest.raises(ValueError, match="cannot start worker pool"):
-                mgr.get("process")
-
-            assert len(queues) == 1
-            assert closed == [True]
+            assert not ctx._transport._sources
+            queue_manager.Queue.assert_called_once()
+            queue_manager.__exit__.assert_called_once()
+            executor.assert_called_once()
+            if fail_at == "executor":
+                attach.assert_not_called()
+            else:
+                attach.assert_called_once()
+                executor.return_value.shutdown.assert_called_once()
 
     def test_worker_exit_preserves_accepted_events_and_logs(
         self, caplog: pytest.LogCaptureFixture

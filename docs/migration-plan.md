@@ -75,6 +75,7 @@ Retest queue overflow, invalid messages, worker loss, log replay and draining ac
 - [x] Move serialization, queues and draining into `daglite._transport`. Keep one FIFO queue per process backend for worker logs and events, and one consumer per session.
 - [x] Route messages on the coordinator. Keep log capture and replay in `logging/_worker.py` and typed event dispatch in `plugins/_events.py`. Forward process logs even when there are no task subscribers.
 - [x] Verify that worker logs stay between the corresponding task start and completion messages, even during a burst with a blocked subscriber. Test handler failure, failed pool startup and worker loss. Drain accepted messages before final session hooks.
+- [x] Isolate `SystemExit` in event subscribers and log replay. If the consumer fails, stop forwarding and report incomplete delivery during cleanup. Attach the worker queue after pool construction so failed startup can return while a callback is running.
 
 [Delivery preserves each producer's send order](plugins/creating.md#delivery-and-shutdown). Different producers can interleave. Local and process queues grow on demand without a fixed message limit. Slow handlers can increase memory use and delay shutdown.
 
