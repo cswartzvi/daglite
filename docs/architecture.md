@@ -15,9 +15,10 @@ flowchart LR
     Runtime --> Cache["Computational cache"]
     Runtime --> Parallel
     Runtime --> Hooks["Synchronous Pluggy hooks"]
-    Runtime --> Events["Events"]
-    Parallel --> Events
-    Parallel --> LoggingBridge["Worker log listener"]
+    Runtime --> Transport["Session transport"]
+    Parallel --> Transport
+    Transport --> Events["Typed event dispatch"]
+    Transport --> LoggingBridge["Worker log replay"]
     LoggingBridge --> Logging
     Events --> Lifecycle["Lifecycle logging plugin"]
     Lifecycle --> Logging
@@ -58,7 +59,9 @@ A workflow reuses an enclosing session by default. An explicit isolated session 
 
 ## Events, hooks, and logging
 
-One coordinator thread dispatches typed lifecycle events for each session. Event records carry schema, session, worker and timestamp information, plus task identity where available. Each process backend forwards ordinary Python logs on a separate bounded queue with its own listener. A busy log queue cannot displace a task event. Each producer's order is preserved within each queue. See [delivery and shutdown](plugins/creating.md#delivery-and-shutdown) for limits and failure behavior.
+Each session has one coordinator thread for lifecycle events and forwarded worker logs. Each process backend sends both through a single FIFO queue. `_transport.py` owns the queues, serialization and delivery. `plugins/_events.py` dispatches typed events to subscribers. `logging/_worker.py` captures Python log records in workers and replays them on the coordinator.
+
+Event records carry the schema version, session ID, worker identity, timestamp and task ID where available. See [delivery and shutdown](plugins/creating.md#delivery-and-shutdown) for ordering, limits and failure behavior.
 
 On graceful shutdown, close submissions, stop or join producers as appropriate, and wait for handlers to finish processing accepted events and logs before final reporting. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.
 

@@ -110,10 +110,12 @@ Read the collected events after the session exits. A task can return before its 
 
 ## Delivery and shutdown
 
-One coordinator thread dispatches the session's typed lifecycle events. Inline and thread-backed tasks share a local event queue. Each process backend in a session gets a queue and listener for [worker logs](built-in.md#worker-logging). Daglite creates a separate process event queue when the session has task subscribers.
+One coordinator thread per session dispatches lifecycle events and replays [process logs](built-in.md#worker-logging). Inline and thread-backed tasks share a local event queue. Each process backend has one FIFO queue for both task events and log records.
 
-Each producer's events retain their order, as do its forwarded log records. Different producers can interleave. Logs and events can arrive in either order, so a worker's last log message may appear after the task's completion message. A shared Python logging handler can still serialize writes from both threads.
+Daglite processes accepted messages from each producer in the order sent, including forwarded logs between a task's start and completion events. Messages from different producers can interleave. A slow subscriber or logging handler can delay both kinds of messages.
 
-Each queue holds up to 1,024 items. If a queue is full, Daglite drops the incoming item and logs a warning. Workers use Python pickle between trusted local processes and report transport and serialization failures locally. If a worker exits abruptly, accepted items remain available for dispatch. Items in transit may be lost.
+Each queue holds up to 1,024 pending messages. Logs and events share that capacity on each process backend. If a queue is full, Daglite drops the incoming message and logs a warning. Process transport diagnostics stay on the worker.
+
+Daglite uses Python pickle between trusted local processes. Workers log serialization failures locally. If a worker exits abruptly, notifications already accepted by the queue remain available for dispatch. A notification still in transit may be lost.
 
 On graceful shutdown, Daglite closes backend submissions, stops workers and waits for handlers to finish processing accepted events and log records before calling `@hook.after_session_end`. An async session keeps the event loop running while it waits and finishes cleanup before propagating cancellation.

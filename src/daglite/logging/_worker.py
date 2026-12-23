@@ -1,36 +1,21 @@
 """Process worker log forwarding and coordinator replay."""
 
-from __future__ import annotations
-
 import logging
-import pickle
 import threading
-from asyncio import CancelledError
 from collections.abc import Callable
-from collections.abc import Generator
 from collections.abc import Iterable
-from contextlib import contextmanager
-from contextlib import suppress
-from contextvars import Context
 from dataclasses import dataclass
-from logging.handlers import QueueListener
-from queue import Empty
-from queue import Full
-from queue import Queue
-from typing import TYPE_CHECKING, Any
-
-from typing_extensions import override
+from typing import Any
 
 from daglite._transport import TRANSPORT_DIAGNOSTIC
-from daglite._transport import WorkerSender
 from daglite.logging.core import TaskContextFilter
 
-if TYPE_CHECKING:
-    from multiprocessing.managers import SyncManager
 
+@dataclass(frozen=True, slots=True)
+class WorkerLog:
+    """Record fields prepared in a worker for replay through the original named logger."""
 
-logger = logging.getLogger(__name__)
-LOG_QUEUE_SIZE = 1024
+    fields: dict[str, Any]
 
 
 class CentralizedLoggingPlugin:
@@ -53,13 +38,18 @@ def _minimum_log_level(plugins: Iterable[object]) -> int:
     return min(levels, default=logging.NOTSET)
 
 
-def replay_worker_log(fields: dict[str, Any], *, minimum: int = logging.NOTSET) -> None:
-    """Replay one record through the coordinator's current logger and handlers."""
-    record = logging.makeLogRecord(fields)
-    target = logging.getLogger(record.name)
-    if record.levelno >= minimum and target.isEnabledFor(record.levelno):
-        record._daglite_already_forwarded = True  # type: ignore[attr-defined]
-        target.handle(record)
+def worker_log_receiver(plugins: Iterable[object]) -> Callable[[WorkerLog], None]:
+    """Replay worker records through coordinator logging, even without a logging plugin."""
+    minimum = _minimum_log_level(plugins)
+
+    def replay(message: WorkerLog) -> None:
+        record = logging.makeLogRecord(message.fields)
+        logger = logging.getLogger(record.name)
+        if record.levelno >= minimum and logger.isEnabledFor(record.levelno):
+            record._daglite_already_forwarded = True  # type: ignore[attr-defined]
+            logger.handle(record)
+
+    return replay
 
 
 @dataclass(frozen=True)
@@ -86,104 +76,35 @@ def snapshot_worker_log_levels(plugins: Iterable[object]) -> WorkerLogLevels:
     )
 
 
-@dataclass(frozen=True)
-class WorkerLogging:
-    """Only the queue sender and logger levels cross the process boundary."""
-
-    sender: WorkerSender
-    levels: WorkerLogLevels
-
-    def install(self) -> None:
-        """Forward process logs from startup, including during plugin reconstruction."""
-        levels = self.levels
-        root = logging.getLogger()
-        root.filters.clear()
-        logging.basicConfig(
-            level=levels.root,
-            handlers=[WorkerLogHandler(self.sender.send, minimum=levels.minimum)],
-            force=True,
-        )
-        # A fork can inherit named file handlers and non-propagating loggers.
-        for logger in root.manager.loggerDict.copy().values():
-            if isinstance(logger, logging.Logger):
-                logger.handlers.clear()
-                logger.filters.clear()
-                logger.setLevel(logging.NOTSET)
-                logger.disabled = False
-                logger.propagate = True
-        for name, (level, disabled) in levels.named.items():
-            logger = logging.getLogger(name)
-            logger.setLevel(level)
-            logger.disabled = disabled
-        logging.disable(levels.disabled_through)
-
-
-@contextmanager
-def setup_worker_logging(
-    manager: SyncManager, plugins: Iterable[object]
-) -> Generator[WorkerLogging, None, None]:
-    """Run one listener for this pool until its last accepted log record has been replayed."""
-    levels = snapshot_worker_log_levels(plugins)
-    queue = manager.Queue(maxsize=LOG_QUEUE_SIZE)
-    listener = _LogListener(queue, levels.minimum)
-    # A pool can start inside a task on a build where threads inherit context variables.
-    Context().run(listener.start)
-    try:
-        yield WorkerLogging(WorkerSender(queue, "log"), levels)
-    finally:
-        listener.stop()
-
-
-class _LogListener(QueueListener):
-    """Replay through the original named logger, isolating failures per record."""
-
-    def __init__(self, queue: Queue[bytes | None], minimum: int) -> None:
-        super().__init__(queue)
-        self._messages = queue
-        self._minimum = minimum
-
-    @override
-    def handle(self, record: object) -> None:
-        try:
-            if not isinstance(record, bytes):
-                raise TypeError("Expected serialized worker log fields")
-            fields = pickle.loads(record)
-            if not isinstance(fields, dict):
-                raise TypeError("Expected a dictionary of worker log fields")
-            replay_worker_log(fields, minimum=self._minimum)
-        except (Exception, CancelledError):
-            # A coordinator logging handler can fail during replay and again on diagnostics.
-            with suppress(Exception, CancelledError):
-                logger.exception("Could not replay a worker log record")
-
-    @override
-    def enqueue_sentinel(self) -> None:
-        # QueueListener.stop normally uses put_nowait. A full queue still needs draining.
-        while self._thread is not None and self._thread.is_alive():
-            try:
-                self._messages.put(None, timeout=0.1)
-                return
-            except Full:
-                continue
-            except (EOFError, OSError):
-                return
-
-    @override
-    def dequeue(self, block: bool) -> Any:
-        try:
-            return self._messages.get(block)
-        except (EOFError, OSError) as exc:
-            with suppress(Exception, CancelledError):
-                logger.exception("Worker log queue closed before it drained")
-            # QueueListener terminates its monitoring loop on Empty.
-            raise Empty from exc
+def install_worker_log_forwarding(
+    send_log: Callable[[WorkerLog], None], levels: WorkerLogLevels
+) -> None:
+    """Route process worker loggers to the coordinator from worker startup."""
+    root = logging.getLogger()
+    root.filters.clear()
+    logging.basicConfig(
+        level=levels.root, handlers=[WorkerLogHandler(send_log, minimum=levels.minimum)], force=True
+    )
+    # A fork can inherit named file handlers and non-propagating loggers.
+    for logger in root.manager.loggerDict.copy().values():
+        if isinstance(logger, logging.Logger):
+            logger.handlers.clear()
+            logger.filters.clear()
+            logger.setLevel(logging.NOTSET)
+            logger.disabled = False
+            logger.propagate = True
+    for name, (level, disabled) in levels.named.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.disabled = disabled
+    logging.disable(levels.disabled_through)
 
 
 class WorkerLogHandler(logging.Handler):
     """Send process worker log records to the coordinator."""
 
     def __init__(
-        self, send_log: Callable[[dict[str, Any]], None], *, minimum: int = logging.NOTSET
+        self, send_log: Callable[[WorkerLog], None], *, minimum: int = logging.NOTSET
     ) -> None:
         super().__init__()
         self.addFilter(TaskContextFilter())
@@ -220,7 +141,7 @@ class WorkerLogHandler(logging.Handler):
             if record.exc_info and not record.exc_text:
                 payload["exc_text"] = logging.Formatter().formatException(record.exc_info)
             payload["exc_info"] = None
-            self._send_log(payload)
+            self._send_log(WorkerLog(payload))
         except Exception:
             self.handleError(record)
         finally:

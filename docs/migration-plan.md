@@ -70,13 +70,13 @@ An independent subscriber sees one sequence with zero, one or two lifecycle logg
 
 Retest queue overflow, invalid messages, worker loss, log replay and draining accepted events before final reporting.
 
-#### Plugin PR 3.1 — separate worker logging from lifecycle events
+#### Plugin PR 3.1 — share transport for worker logs and lifecycle events ([#108](https://github.com/cswartzvi/daglite/pull/108))
 
-- [x] Give each session process backend its own bounded log queue and listener. Reuse its queue manager and replay records through the original named logger on the coordinator. Keep standard worker logging available without plugins.
-- [x] Reserve the event processor for typed lifecycle subscriptions. Create a process event queue only when a subscriber needs it. Keep lifecycle logging on the event thread.
-- [x] Verify that each queue makes progress while the other consumer is blocked. Cover overflow, serialization and handler failures, pool startup failure and abrupt worker exit. Drain both queues before final session hooks.
+- [x] Move serialization, bounded queues and draining into `daglite._transport`. Keep one FIFO queue per process backend for worker logs and events, and one consumer per session.
+- [x] Route messages on the coordinator. Keep log capture and replay in `logging/_worker.py` and typed event dispatch in `plugins/_events.py`. Forward process logs even when there are no task subscribers.
+- [x] Verify that accepted worker logs stay between the corresponding task start and completion messages. Test shared overflow, handler failure, failed pool startup and worker loss. Drain accepted messages before final session hooks.
 
-Each producer retains its order within each queue. [Logs and events can arrive in either order](plugins/creating.md#delivery-and-shutdown). Match records by task ID.
+[Delivery preserves each producer's send order](plugins/creating.md#delivery-and-shutdown). Different producers can interleave. Slow handlers delay both logs and events, and a full queue drops the incoming message.
 
 #### Plugin PR 4 — standalone catalog instrumentation
 

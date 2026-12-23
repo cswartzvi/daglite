@@ -15,8 +15,8 @@ from uuid import uuid4
 from typing_extensions import Self, override
 
 if TYPE_CHECKING:
+    from daglite._transport import Transport
     from daglite.cache.store import CacheStore
-    from daglite.plugins._events import EventProcessor
     from daglite.plugins._events import TaskPublisher
     from daglite.plugins.manager import PluginManager
     from daglite.settings import DagliteSettings
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 else:
     CacheStore = Any
     PluginManager = Any
-    EventProcessor = Any
+    Transport = Any
     TaskPublisher = Any
     DagliteSettings = Any
     TaskMetadata = Any
@@ -89,7 +89,7 @@ class SessionContext(BaseContext):
     plugin_manager: PluginManager
     """Pluggy plugin manager for the session."""
 
-    _event_processor: EventProcessor = field(repr=False)
+    _transport: Transport = field(repr=False)
     """Coordinator consumer owned by this session."""
 
     _task_publisher: TaskPublisher | None = field(repr=False)

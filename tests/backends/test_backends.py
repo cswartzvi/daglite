@@ -16,6 +16,7 @@ import pytest
 
 from daglite._resolvers import resolve_map_index
 from daglite.backends.manager import BackendManager
+from daglite.logging._worker import WorkerLog
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.session import session
@@ -83,25 +84,20 @@ class TestProcessSubmission:
                     backend.submit(_boom, (1,), map_index=9).result(timeout=10)
                 assert worker.submit(resolve_map_index).result(timeout=10) is None
 
-    def test_failed_process_start_releases_both_queues(
+    def test_failed_process_start_drains_the_shared_queue(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         closed: list[bool] = []
         queues: list[queue.Queue[object]] = []
-
-        class Observer:
-            @event.task
-            def record(self, event: TaskEvent) -> None:
-                pass
 
         class TrackedManager:
             def __enter__(self):
                 return self
 
             def __exit__(self, *args) -> None:
-                closed.append(
-                    "pool startup" in caplog.messages and not ctx._event_processor._sources
-                )
+                assert not ctx._transport._sources
+                assert "pool startup" in caplog.messages
+                closed.append(True)
 
             def Queue(self, *, maxsize: int) -> queue.Queue[object]:
                 queues.append(queue.Queue(maxsize=maxsize))
@@ -109,8 +105,10 @@ class TestProcessSubmission:
 
         def fail_to_start_pool(**kwargs: Any) -> None:
             (payload,) = kwargs["initargs"]
-            payload.logging.sender.send(
-                {"name": "test.startup", "levelno": logging.WARNING, "msg": "pool startup"}
+            payload.sender.send(
+                WorkerLog(
+                    {"name": "test.startup", "levelno": logging.WARNING, "msg": "pool startup"}
+                )
             )
             raise ValueError("cannot start worker pool")
 
@@ -119,12 +117,12 @@ class TestProcessSubmission:
         )
         monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
 
-        with session(plugins=Observer()) as ctx:
+        with session() as ctx:
             mgr = BackendManager.get_active()
             with pytest.raises(ValueError, match="cannot start worker pool"):
                 mgr.get("process")
 
-            assert len(queues) == 2
+            assert len(queues) == 1
             assert closed == [True]
 
     def test_worker_exit_preserves_accepted_events_and_logs(
