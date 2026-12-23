@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from queue import Full
 from typing import Any
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -79,18 +78,11 @@ class TestBuildTaskExtra:
 
 
 class TestWorkerLogHandler:
-    @pytest.mark.parametrize(
-        ("failure", "level", "message"),
-        [
-            (Full(), logging.WARNING, "full"),
-            (OSError("queue closed"), logging.ERROR, "queue closed"),
-        ],
-    )
     def test_process_transport_diagnostics_stay_local(
-        self, monkeypatch: pytest.MonkeyPatch, failure: Exception, level: int, message: str
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         queue = Mock()
-        queue.put_nowait.side_effect = [failure, None]
+        queue.put_nowait.side_effect = OSError("queue closed")
         handler = WorkerLogHandler(WorkerSender(queue).send)
         worker_logger = logging.getLogger("daglite")
         monkeypatch.setattr(worker_logger, "handlers", [])
@@ -107,8 +99,8 @@ class TestWorkerLogHandler:
         fallback.handle.assert_called_once()
         diagnostic = fallback.handle.call_args.args[0]
         assert getattr(diagnostic, TRANSPORT_DIAGNOSTIC)
-        assert diagnostic.levelno == level
-        assert message in logging.Formatter().format(diagnostic)
+        assert diagnostic.levelno == logging.ERROR
+        assert "queue closed" in logging.Formatter().format(diagnostic)
 
     def test_diagnostic_fallback_cannot_reenter_a_worker_handler(
         self, monkeypatch: pytest.MonkeyPatch

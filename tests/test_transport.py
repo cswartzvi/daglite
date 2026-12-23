@@ -40,9 +40,7 @@ def test_local_and_worker_messages_share_a_consumer() -> None:
     assert names.index("worker-one") < names.index("worker-two")
 
 
-def test_local_overflow_drops_new_events_and_waits_for_accepted_handlers(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_local_queue_grows_during_a_burst_and_drains_before_shutdown() -> None:
     entered, release = Event(), Event()
     handled: list[object] = []
 
@@ -52,13 +50,13 @@ def test_local_overflow_drops_new_events_and_waits_for_accepted_handlers(
             assert release.wait(timeout=5)
         handled.append(message)
 
-    transport = Transport(handle, max_pending=2)
+    transport = Transport(handle)
     transport.start()
     with ThreadPoolExecutor(max_workers=1) as callers:
         try:
             transport.dispatch(0)
             assert entered.wait(timeout=5)
-            for value in range(1, 20):
+            for value in range(1, 4096):
                 transport.dispatch(value)
 
             stopped = callers.submit(transport.stop)
@@ -69,8 +67,20 @@ def test_local_overflow_drops_new_events_and_waits_for_accepted_handlers(
             release.set()
             transport.stop()
 
-    assert handled == [0, 1, 2]
-    assert "coordinator queue is full" in caplog.text
+    assert handled == list(range(4096))
+
+
+def test_local_dispatch_after_shutdown_reports_the_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    received: list[object] = []
+    transport = Transport(received.append)
+    transport.start()
+    transport.stop()
+    transport.dispatch("too late")
+    assert received == []
+    assert "Could not enqueue notification" in caplog.text
+    assert "Transport is closed" in caplog.text
 
 
 def test_bad_worker_data_does_not_interrupt_delivery(caplog: pytest.LogCaptureFixture) -> None:
@@ -94,15 +104,15 @@ def test_bad_worker_data_does_not_interrupt_delivery(caplog: pytest.LogCaptureFi
 def test_worker_send_failures_leave_accepted_messages_intact(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    worker: Queue[bytes] = Queue(maxsize=1)
+    worker: Queue[bytes] = Queue()
     sender = WorkerSender(worker)
-    sender.send({"callback": lambda: None})
     sender.send("first")
-    sender.send("dropped")
+    sender.send({"callback": lambda: None})
+    sender.send("last")
     assert pickle.loads(worker.get_nowait()) == "first"
+    assert pickle.loads(worker.get_nowait()) == "last"
     assert worker.empty()
     assert "Could not enqueue notification" in caplog.text
-    assert "worker queue is full" in caplog.text
 
 
 def test_disconnected_worker_does_not_prevent_other_sources_draining(

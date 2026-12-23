@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future
-from dataclasses import replace
-from queue import Queue
 from threading import Event
 from threading import get_ident
-from unittest.mock import Mock
-from uuid import uuid4
 
 import pytest
 
@@ -18,7 +14,6 @@ from daglite import session
 from daglite import task
 from daglite.backends.manager import BackendManager
 from daglite.logging import LifecycleLoggingPlugin
-from daglite.logging._worker import WorkerLog
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.plugins import hook
@@ -90,46 +85,42 @@ def test_worker_logs_follow_task_order_on_one_consumer(monkeypatch: pytest.Monke
         assert "Completed task successfully" in last
 
 
-def test_log_and_event_share_capacity_when_a_subscriber_blocks(
-    caplog: pytest.LogCaptureFixture,
+def test_worker_queue_preserves_a_burst_of_logs_and_events_in_order(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Exceed the old 1,024-message limit with each kind of message on its own.
+    values = range(1100)
     entered, release = Event(), Event()
-    phases: list[str] = []
+    received: list[str] = []
+
+    class Recorder(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            received.append(record.getMessage())
 
     class Observer:
         @event.task
         def observe(self, event: TaskEvent) -> None:
-            phases.append(event.phase)
-            if event.phase == "started":
+            received.append(event.phase)
+            if event.phase == "started" and not entered.is_set():
                 entered.set()
-                assert release.wait(timeout=5)
+                assert release.wait(timeout=15)
 
-    manager = Mock()
-    manager.Queue.return_value = Queue(maxsize=1)
-    with session(plugins=Observer()) as ctx:
-        start = TaskEvent(
-            session_id=ctx.session_id,
-            task_id=uuid4(),
-            name="test",
-            backend="process",
-            phase="started",
-        )
-        with ctx._transport.worker_sender(manager) as sender:
-            try:
-                sender.send(start)
-                assert entered.wait(timeout=5)
-                sender.send(
-                    WorkerLog(
-                        {"name": "test.full", "levelno": logging.WARNING, "msg": "accepted log"}
-                    )
-                )
-                sender.send(replace(start, phase="completed"))
-            finally:
-                release.set()
+    logger = logging.getLogger("example.worker")
+    monkeypatch.setattr(logger, "handlers", [Recorder()])
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "level", logging.WARNING)
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=None)
+    with session(plugins=Observer(), settings=settings, backend="process"):
+        try:
+            assert map_tasks(_log_and_double, values) == [2 * i for i in values]
+            assert entered.wait(timeout=5)
+            assert received == ["started"]
+        finally:
+            release.set()
 
-    assert phases == ["started"]
-    assert "worker queue is full" in caplog.text
-    assert caplog.messages.count("accepted log") == 1
+    assert received == [
+        message for i in values for message in ("started", f"worker {i}", "completed")
+    ]
 
 
 def test_replay_cannot_stop_its_own_process_backend(monkeypatch: pytest.MonkeyPatch) -> None:

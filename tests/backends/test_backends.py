@@ -99,8 +99,8 @@ class TestProcessSubmission:
                 assert "pool startup" in caplog.messages
                 closed.append(True)
 
-            def Queue(self, *, maxsize: int) -> queue.Queue[object]:
-                queues.append(queue.Queue(maxsize=maxsize))
+            def Queue(self) -> queue.Queue[object]:
+                queues.append(queue.Queue())
                 return queues[-1]
 
         def fail_to_start_pool(**kwargs: Any) -> None:

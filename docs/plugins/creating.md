@@ -114,7 +114,7 @@ One coordinator thread per session dispatches lifecycle events and replays [proc
 
 Daglite processes accepted messages from each producer in the order sent, including forwarded logs between a task's start and completion events. Messages from different producers can interleave. A slow subscriber or logging handler can delay both kinds of messages.
 
-Each queue holds up to 1,024 pending messages. Logs and events share that capacity on each process backend. If a queue is full, Daglite drops the incoming message and logs a warning. Process transport diagnostics stay on the worker.
+Both queues grow in memory as messages arrive. If a worker logs faster than the coordinator can replay the records, the task's `completed` event waits behind those records. Daglite imposes no message limit. A sustained backlog can exhaust memory and prolong shutdown. Keep handlers short and filter noisy loggers before starting the process pool.
 
 Daglite uses Python pickle between trusted local processes. Workers log serialization failures locally. If a worker exits abruptly, notifications already accepted by the queue remain available for dispatch. A notification still in transit may be lost.
 

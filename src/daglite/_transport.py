@@ -12,8 +12,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from queue import Empty
-from queue import Full
-from queue import Queue
+from queue import SimpleQueue
 from threading import Event
 from threading import Lock
 from threading import Thread
@@ -27,19 +26,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-QUEUE_SIZE = 1024
 TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
 
 
-def _report_drop(error: BaseException, *, worker: bool) -> None:
+def _report_enqueue_failure(*, worker: bool) -> None:
     """Keep diagnostics out of the failing queue and out of the task outcome."""
     extra = {TRANSPORT_DIAGNOSTIC: True} if worker else None
     with suppress(Exception, CancelledError):
-        if isinstance(error, Full):
-            queue = "worker" if worker else "coordinator"
-            logger.warning("Dropping notification because the %s queue is full", queue, extra=extra)
-        else:
-            logger.exception("Could not enqueue notification", extra=extra)
+        logger.exception("Could not enqueue notification", extra=extra)
 
 
 class _ProcessQueue(Protocol):
@@ -56,8 +50,8 @@ class WorkerSender:
         """Serialize before enqueueing so failures stay local to the worker."""
         try:
             self.queue.put_nowait(pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
-        except (Exception, CancelledError) as exc:
-            _report_drop(exc, worker=True)
+        except (Exception, CancelledError):
+            _report_enqueue_failure(worker=True)
 
 
 class _SourceQueue(Protocol):
@@ -76,13 +70,14 @@ class Transport:
     Deliver accepted messages in producer order, interleaving independent sources.
 
     Local producers share an in-memory queue. Each process backend adds one
-    bounded IPC queue. Only the consumer calls `deliver`, including during drain.
+    IPC queue for logs and events. Both queues grow with the backlog so a
+    slow handler never forces producers to wait for space or drop messages.
+    Only the consumer calls `deliver`, including during drain.
     """
 
-    def __init__(self, deliver: Callable[[object], None], *, max_pending: int = QUEUE_SIZE) -> None:
+    def __init__(self, deliver: Callable[[object], None]) -> None:
         self._deliver = deliver
-        self._max_pending = max_pending
-        self._local: Queue[object] = Queue(maxsize=max_pending)
+        self._local: SimpleQueue[object] = SimpleQueue()
         self._sources: dict[UUID, _Source] = {}
         self._lock = Lock()
         self._wake = Event()
@@ -107,13 +102,13 @@ class Transport:
                     raise RuntimeError("Transport is closed")
                 self._local.put_nowait(message)
                 self._wake.set()
-        except (Exception, CancelledError) as exc:
-            _report_drop(exc, worker=False)
+        except (Exception, CancelledError):
+            _report_enqueue_failure(worker=False)
 
     @contextmanager
     def worker_sender(self, manager: SyncManager) -> Generator[WorkerSender, None, None]:
         """Keep one IPC source attached through worker shutdown and its final drain."""
-        queue = manager.Queue(maxsize=self._max_pending)
+        queue = manager.Queue()
         source_id = self.add_source(queue)
         try:
             yield WorkerSender(queue)
