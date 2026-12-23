@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from queue import Full
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
@@ -11,19 +12,25 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from rich.console import Console
+from rich.logging import RichHandler
 
-from daglite.logging.core import DEFAULT_LOGGER_NAME_COORD
-from daglite.logging.core import DEFAULT_LOGGER_NAME_TASKS
+from daglite import map_tasks
+from daglite import session
+from daglite import task
+from daglite.logging import CentralizedLoggingPlugin
+from daglite.logging import LifecycleLoggingPlugin
+from daglite.logging import TaskContextFilter
+from daglite.logging._hooks import TaskLifecycleHooks
+from daglite.logging._worker import ReporterHandler
+from daglite.logging._worker import register_worker_log_receiver
+from daglite.logging._worker import snapshot_worker_log_levels
 from daglite.logging.core import LOGGER_EVENT
-from daglite.logging.core import _ReporterHandler
-from daglite.logging.core import _TaskLoggerAdapter
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
-from daglite.logging.core import get_logger
-from daglite.logging.plugin import CentralizedLoggingPlugin
-from daglite.logging.plugin import LifecycleLoggingPlugin
-from daglite.logging.plugin import _TaskLifecycleHooks
+from daglite.plugins.events import EventRegistry
 from daglite.plugins.reporters import ProcessEventReporter
+from daglite.settings import DagliteSettings
 
 if TYPE_CHECKING:
     from daglite.tasks import TaskMetadata
@@ -34,7 +41,15 @@ else:
 @pytest.fixture(autouse=True)
 def _reset_logging():
     """Reset logging after each test so one test's handlers don't leak."""
+    root = logging.getLogger()
+    level, handlers = root.level, root.handlers[:]
     yield
+    for handler in root.handlers[:]:
+        if handler not in handlers:
+            root.removeHandler(handler)
+            handler.close()
+    root.handlers = handlers
+    root.setLevel(level)
     for name in list(logging.Logger.manager.loggerDict.keys()):
         if name.startswith("daglite"):
             lgr = logging.getLogger(name)
@@ -67,53 +82,6 @@ class TestBuildTaskExtra:
         assert extra["daglite_task_key"] == "my_task"
 
 
-class TestGetLogger:
-    def test_default_name(self) -> None:
-        lgr = get_logger()
-        assert isinstance(lgr, logging.LoggerAdapter)
-        assert lgr.logger.name == DEFAULT_LOGGER_NAME_COORD
-
-    def test_custom_name(self) -> None:
-        lgr = get_logger("custom.logger")
-        assert lgr.logger.name == "custom.logger"
-
-    def test_get_logger_leaves_configured_handlers_in_place(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        logger = logging.getLogger("test.configured")
-        handler = logging.NullHandler()
-        monkeypatch.setattr(logger, "handlers", [handler])
-        monkeypatch.setattr(logger, "propagate", False)
-        assert get_logger(logger.name).logger is logger
-        assert logger.handlers == [handler]
-        assert not logger.propagate
-
-    def test_inside_task_context_uses_task_logger(self) -> None:
-        """When a TaskContext is active, ``get_logger`` uses the tasks logger."""
-        mock_meta = Mock()
-        with patch("daglite.logging.core.resolve_task_metadata", return_value=mock_meta):
-            lgr = get_logger()
-        assert lgr.logger.name == DEFAULT_LOGGER_NAME_TASKS
-
-
-class TestTaskLoggerAdapter:
-    def test_process_injects_extra(self) -> None:
-        base = logging.getLogger("test.adapter")
-        adapter = _TaskLoggerAdapter(base, {})
-        msg, kwargs = adapter.process("hello", {})
-        assert msg == "hello"
-        assert "extra" in kwargs
-
-    def test_process_preserves_the_resolved_map_index_in_key(self) -> None:
-        mock_meta = Mock(id=uuid4(), map_index=3)
-        mock_meta.name = "my_task[3]"
-        base = logging.getLogger("test.adapter.mapped")
-        adapter = _TaskLoggerAdapter(base, {})
-        with patch("daglite.logging.core.resolve_task_metadata", return_value=mock_meta):
-            _, kwargs = adapter.process("hello", {})
-        assert kwargs["extra"]["daglite_task_key"] == "my_task[3]"
-
-
 class TestReporterHandler:
     @pytest.mark.parametrize(
         ("failure", "message"),
@@ -136,7 +104,7 @@ class TestReporterHandler:
         fallback = Mock(spec=logging.Handler, level=logging.WARNING)
         monkeypatch.setattr(logging, "lastResort", fallback)
 
-        monkeypatch.setattr(logging.getLogger(), "handlers", [_ReporterHandler(reporter)])
+        monkeypatch.setattr(logging.getLogger(), "handlers", [ReporterHandler(reporter)])
         reporter.report("progress", {})
 
         queue.put_nowait.assert_called_once()
@@ -145,12 +113,12 @@ class TestReporterHandler:
 
     def test_emit_basic_log(self) -> None:
         mock_reporter = Mock()
-        handler = _ReporterHandler(mock_reporter)
+        handler = ReporterHandler(mock_reporter)
 
         base = logging.getLogger("test.emit")
         record = base.makeRecord("test.emit", logging.INFO, "test.py", 42, "Test message", (), None)
 
-        handler.emit(record)
+        handler.handle(record)
 
         mock_reporter.report.assert_called_once()
         call_args = mock_reporter.report.call_args
@@ -162,35 +130,35 @@ class TestReporterHandler:
 
     def test_emit_skips_already_forwarded(self) -> None:
         mock_reporter = Mock()
-        handler = _ReporterHandler(mock_reporter)
+        handler = ReporterHandler(mock_reporter)
 
         base = logging.getLogger("test.skip")
         record = base.makeRecord("test.skip", logging.INFO, "t.py", 1, "msg", (), None)
         record._daglite_already_forwarded = True  # type: ignore[attr-defined]
 
-        handler.emit(record)
+        handler.handle(record)
         assert not mock_reporter.report.called
 
     def test_emit_skips_logging_from_inside_the_transport(self) -> None:
         reporter = Mock()
-        handler = _ReporterHandler(reporter)
+        handler = ReporterHandler(reporter)
         record = logging.LogRecord(
             "test.transport", logging.INFO, "worker.py", 1, "message", (), None
         )
 
         def report(*args) -> None:
             if reporter.report.call_count == 1:
-                handler.emit(record)
+                handler.handle(record)
 
         reporter.report.side_effect = report
-        handler.emit(record)
+        handler.handle(record)
         reporter.report.assert_called_once()
 
     def test_emit_with_exception(self) -> None:
         import sys
 
         mock_reporter = Mock()
-        handler = _ReporterHandler(mock_reporter)
+        handler = ReporterHandler(mock_reporter)
         base = logging.getLogger("test.exception")
 
         try:
@@ -199,7 +167,7 @@ class TestReporterHandler:
             exc = sys.exc_info()
             record = base.makeRecord("test.exception", logging.ERROR, "t.py", 1, "Error", (), exc)
 
-        handler.emit(record)
+        handler.handle(record)
         payload = mock_reporter.report.call_args[0][1]
         assert payload["exc_info"] is None
         assert "ValueError" in payload["exc_text"]
@@ -208,28 +176,31 @@ class TestReporterHandler:
 class TestCentralizedLoggingPlugin:
     def test_default_level(self) -> None:
         plugin = CentralizedLoggingPlugin()
-        assert plugin._level == logging.WARNING
+        assert snapshot_worker_log_levels([plugin]).minimum == logging.WARNING
 
     def test_custom_level(self) -> None:
         plugin = CentralizedLoggingPlugin(level=logging.INFO)
-        assert plugin._level == logging.INFO
+        assert snapshot_worker_log_levels([plugin]).minimum == logging.INFO
 
     def test_filtered_by_level(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.WARNING)
+        registry = EventRegistry()
+        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.WARNING)])
         info = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            plugin._handle_log_event(LOGGER_EVENT, vars(info))
+            registry.dispatch(LOGGER_EVENT, vars(info))
         assert "info" not in caplog.text
 
     def test_coordinator_logger_level_is_respected(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.DEBUG)
+        registry = EventRegistry()
+        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.DEBUG)])
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.WARNING, logger=record.name):
-            plugin._handle_log_event(LOGGER_EVENT, vars(record))
+            registry.dispatch(LOGGER_EVENT, vars(record))
         assert caplog.records == []
 
     def test_restores_log_record_fields_and_exception_text(self, caplog) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.INFO)
+        registry = EventRegistry()
+        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.INFO)])
         record = logging.LogRecord(
             "test.logger", logging.ERROR, "/worker/module.py", 123, "failed", (), None, "do_work"
         )
@@ -240,7 +211,7 @@ class TestCentralizedLoggingPlugin:
         record.levelname = "CUSTOM"
         payload = {**vars(record), "daglite_task_name": "test_task"}
         with caplog.at_level(logging.INFO):
-            plugin._handle_log_event(LOGGER_EVENT, payload)
+            registry.dispatch(LOGGER_EVENT, payload)
         restored = caplog.records[-1]
         assert restored.getMessage() == "failed"
         assert restored.pathname == "/worker/module.py"
@@ -260,8 +231,10 @@ class TestCentralizedLoggingPlugin:
 
 class TestLifecycleInit:
     def test_custom_level(self) -> None:
-        plugin = LifecycleLoggingPlugin(level=logging.DEBUG)
-        assert plugin._logger.logger.level == logging.DEBUG
+        LifecycleLoggingPlugin(
+            name="test.lifecycle", level=logging.DEBUG, config={"version": 1, "incremental": True}
+        )
+        assert logging.getLogger("test.lifecycle").level == logging.DEBUG
 
     def test_daglite_debug_assigns_handlers(self) -> None:
         with patch.dict(os.environ, {"DAGLITE_DEBUG": "1"}):
@@ -276,7 +249,7 @@ class TestLifecycleDirectHookPaths:
     """Direct task hook paths when no reporter is available."""
 
     @pytest.fixture()
-    def plugin(self) -> _TaskLifecycleHooks:
+    def plugin(self) -> TaskLifecycleHooks:
         return LifecycleLoggingPlugin().create_worker_plugin()
 
     @pytest.fixture()
@@ -311,13 +284,72 @@ class TestLifecycleDirectHookPaths:
 class TestLifecycleEventHandlers:
     """Coordinator-side event handlers for ``LifecycleLoggingPlugin``."""
 
-    @pytest.fixture()
-    def plugin(self) -> LifecycleLoggingPlugin:
-        return LifecycleLoggingPlugin()
-
-    def test_handle_node_retry_result_failed(self, plugin) -> None:
-        # Just call the handler; debug output may not appear without extra config.
-        plugin._handle_node_retry_result(
+    def test_handle_node_retry_result_failed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        plugin = LifecycleLoggingPlugin()
+        registry = EventRegistry()
+        plugin.register_event_handlers(registry)
+        registry.dispatch(
             "daglite-logging-node-retry-result",
             {"node_id": uuid4(), "node_key": "flaky_task", "attempt": 2, "succeeded": False},
         )
+        assert "Retry attempt 2 failed" in (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_bundled_handlers_all_supply_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    LifecycleLoggingPlugin()
+    for name in ("", "daglite.lifecycle", "daglite.tasks"):
+        logger = logging.getLogger(name)
+        assert logger.handlers
+        for handler in logger.handlers:
+            assert any(isinstance(f, TaskContextFilter) for f in handler.filters)
+    logging.getLogger("daglite.tasks").info("outside a task")
+    assert "outside a task" in (tmp_path / "run.log").read_text(encoding="utf-8")
+
+
+def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    plugin = LifecycleLoggingPlugin()
+
+    @task
+    def work() -> None:
+        logging.getLogger("daglite.tasks").info("in a task")
+
+    with session(plugins=plugin):
+        work()
+
+    text = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert text.count("Task 'work' - in a task") == 1
+    assert text.count("Task 'work' - Starting task") == 1
+    assert "Task 'work' - Task 'work'" not in text
+
+
+@task(name="load[{path}]", retries=1)
+def _log_path(path: str) -> str:
+    logging.getLogger("example.load").warning("file loaded")
+    return path
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+def test_bundled_console_renders_task_keys_literally(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    plugin = LifecycleLoggingPlugin()
+    handler = next(h for h in logging.getLogger().handlers if isinstance(h, RichHandler))
+    console = Console(record=True, width=200, force_terminal=False)
+    monkeypatch.setattr(handler, "console", console)
+    settings = DagliteSettings(max_backend_threads=1, max_parallel_processes=1, cache_store=None)
+    paths = ["/data.csv", "red"]
+
+    with session(backend=backend, plugins=plugin, settings=settings):
+        assert map_tasks(_log_path, paths) == paths
+
+    output = console.export_text()
+    for index, path in enumerate(paths):
+        prefix = f"Task 'load[{path}][{index}]' - "
+        assert output.count(prefix + "file loaded") == 1
+        assert output.count(prefix + "Starting task") == 1

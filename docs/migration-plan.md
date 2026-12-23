@@ -37,10 +37,21 @@ Acceptance: an end-to-end workflow saves explicitly after both a computation and
 - [x] Dispatch inline, thread, and process events on one coordinator thread. Define the event envelope, serialization, overflow handling, and graceful draining, including async shutdown. [PR #99](https://github.com/cswartzvi/daglite/pull/99)
 - [x] Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
 - [x] Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. [PR #100](https://github.com/cswartzvi/daglite/pull/100)
-- [ ] Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.
-- [ ] Consolidate standalone logging configuration and instrumentation.
+- [x] Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and forwarded metadata. Render bracketed task names literally in the bundled console. [PR #101](https://github.com/cswartzvi/daglite/pull/101)
 
 Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.
+
+#### Catalog hooks PR — separate lifecycle events from logging
+
+- [ ] Give each lifecycle transition one producer. Let logging, progress and metrics subscribe independently. Keep synchronous policy hooks at the execution site and route notifications through the existing coordinator.
+- [ ] Add local `before_catalog_read`, `after_catalog_read` and `on_catalog_read_error` callbacks and their write equivalents. Identify the field, operation and partition where applicable. Report elapsed time on success or failure and preserve the original error.
+- [ ] Wrap the actual reader or writer. Start timing before partition discovery and report discovery separately from each lazy partition read. Reading an already loaded value emits no new read events.
+- [ ] Adapt callbacks to session events in the runtime. Keep the catalog usable on its own, without imports of tasks, sessions or backends.
+
+**Acceptance checks**
+
+- With two logging subscribers, each receives one start and one completion for a successful task. A failing observer cannot cause a second computation or write.
+- A failed discovery reports its duration and original error. Accessing one partition reads only that partition. A failed write reaches the caller with and without a session.
 
 ### 5. Backend contracts and process serialization
 
@@ -81,6 +92,7 @@ Acceptance: concurrent cache readers see complete entries and custom stores reco
 | `load_dataset()`, `save_dataset()`, task dataset options, session `dataset_store`, and `DAGLITE_DATASET_STORE` | Load and save through a catalog, with explicit paths, selection, and error handling. |
 | Custom dataset classes, stores, drivers, format entry points, and dataset hooks | Use catalog readers and writers, format adapters, and catalog lifecycle callbacks. Move computational cache extensions to the cache store contract. |
 | Dataset path templates and task name templates | Use catalog path templates for persistence and keep task display labels distinct from the stable task name. |
+| `daglite.logging.get_logger()` | Use `logging.getLogger(__name__)`. Add `TaskContextFilter()` to application handlers that need task fields. Use the `daglite.tasks` logger for the bundled task output in the CLI. |
 | Ignored `gather_tasks(backend=...)`, `@task(timeout=...)`, and `max_timeout_workers` | Use event-loop concurrency for async gathering. Expose deadline or cancellation options only with documented guarantees. |
 | Python 3.10 and existing cache directories | Upgrade to Python 3.11 or later for the consolidated line. Plan for cold caches when upgrading. |
 
