@@ -934,6 +934,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/migrating/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Plugins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1498,10 +1526,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#plugin-pr-2-task-events-and-lifecycle-logging" class="md-nav__link">
+  <a href="#plugin-pr-2-task-events-and-lifecycle-logging-106" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Plugin PR 2 — task events and lifecycle logging
+        Plugin PR 2 — task events and lifecycle logging (#106)
       
     </span>
   </a>
@@ -1726,7 +1754,7 @@
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Route <code>@event.task</code> and <code>@event.catalog</code> on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.</li>
 </ul>
 <p>With subscribers A, B and C registered in that order, C still runs when B raises. A failing synchronous hook reaches the caller. Coordinator-only state stays out of process worker configuration.</p>
-<h4 id="plugin-pr-2-task-events-and-lifecycle-logging">Plugin PR 2 — task events and lifecycle logging<a class="headerlink" href="#plugin-pr-2-task-events-and-lifecycle-logging" title="Permanent link">&para;</a></h4>
+<h4 id="plugin-pr-2-task-events-and-lifecycle-logging-106">Plugin PR 2 — task events and lifecycle logging (<a href="https://github.com/cswartzvi/daglite/pull/106">#106</a>)<a class="headerlink" href="#plugin-pr-2-task-events-and-lifecycle-logging-106" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> <strong>Independent fix before sign-off.</strong> When <code>gather_tasks</code> fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Give each execution transition one runtime producer. Publish immutable <code>TaskEvent</code> records for <code>started</code>, <code>retrying</code>, <code>retry_finished</code>, <code>completed</code>, <code>failed</code>, <code>cache_hit</code>, <code>cancelled</code> and <code>closed</code>. Keep per-item yields local. Track result delivery separately in parallel PR 1.</li>
@@ -1735,8 +1763,8 @@
 <p>An independent subscriber sees one sequence with zero, one or two lifecycle loggers. Check cache hits, retry ordering, errors, cancellation and early generator close across sync and async execution. Observer failures never repeat a computation.</p>
 <h4 id="plugin-pr-3-retire-arbitrary-event-publication">Plugin PR 3 — retire arbitrary event publication<a class="headerlink" href="#plugin-pr-3-retire-arbitrary-event-publication" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Connect the processor directly to the typed dispatcher and private log receiver. Remove <code>EventRegistry</code>, <code>register_event_handlers</code>, public topic publication, the hook <code>reporter</code> argument and the unused remote reporter.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Document the breaking changes, map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Connect the processor directly to the typed dispatcher and private log receiver. Remove <code>EventRegistry</code>, <code>register_event_handlers</code>, public topic publication, the hook <code>reporter</code> argument and the unused remote reporter.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Document the <a href="../plugins/migrating/">breaking changes</a>, map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.</li>
 </ul>
 <p>Retest queue overflow, invalid messages, worker loss, log replay and draining accepted events before final reporting.</p>
 <h4 id="plugin-pr-4-standalone-catalog-instrumentation">Plugin PR 4 — standalone catalog instrumentation<a class="headerlink" href="#plugin-pr-4-standalone-catalog-instrumentation" title="Permanent link">&para;</a></h4>

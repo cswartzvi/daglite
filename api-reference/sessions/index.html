@@ -940,6 +940,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../plugins/migrating/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating Plugins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1594,7 +1622,7 @@ infrastructure so that eager tasks automatically participate in caching,
 hook dispatch, and event reporting. Workflows use <code>session</code>
 internally; notebooks and scripts can use it directly.</p>
 <p>Three tiers of usage::</p>
-<div class="language-text highlight"><pre><span></span><code># 1. Bare call — no context, inline defaults, no reporters
+<div class="language-text highlight"><pre><span></span><code># 1. Bare call — no context, inline defaults, no lifecycle events
 result = add(x=1, y=2)
 
 # 2. session — managed context for notebooks / scripts
