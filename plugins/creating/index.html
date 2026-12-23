@@ -996,6 +996,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#participate-in-execution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Participate in execution
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#supply-task-hooks" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1007,10 +1018,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#event-handlers" class="md-nav__link">
+  <a href="#observe-lifecycle-events" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Event handlers
+        Observe lifecycle events
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-event-handlers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing event handlers
       
     </span>
   </a>
@@ -1522,6 +1544,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#participate-in-execution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Participate in execution
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#supply-task-hooks" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1533,10 +1566,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#event-handlers" class="md-nav__link">
+  <a href="#observe-lifecycle-events" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Event handlers
+        Observe lifecycle events
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-event-handlers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing event handlers
       
     </span>
   </a>
@@ -1565,18 +1609,107 @@
 <h2 id="register-plugins">Register plugins<a class="headerlink" href="#register-plugins" title="Permanent link">&para;</a></h2>
 <p>Use <code>register_plugins(...)</code> to set defaults for subsequent sessions, or pass <code>plugins=...</code> to <code>session()</code> or <code>async_session()</code> for one session. Register each plugin instance once. Daglite keeps the registered instance for session hooks and coordinator event handlers.</p>
 <p>Daglite generates distinct names for unnamed instances. Use keyword names with <code>register_plugins()</code> or a mapping with <code>session(plugins=...)</code> when names are useful in diagnostics.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite</span><span class="w"> </span><span class="kn">import</span> <span class="n">session</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.plugins</span><span class="w"> </span><span class="kn">import</span> <span class="n">register_plugins</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">register_plugins</span><span class="p">(</span><span class="n">ProgressPlugin</span><span class="p">())</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">with</span> <span class="n">session</span><span class="p">(</span><span class="n">backend</span><span class="o">=</span><span class="s2">&quot;process&quot;</span><span class="p">,</span> <span class="n">plugins</span><span class="o">=</span><span class="n">AuditPlugin</span><span class="p">()):</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    <span class="o">...</span>
+<p>Use one Daglite decorator per method. For example, a plugin can use <code>@hook.before_task</code>, <code>@event.task</code> and legacy <code>@hook_impl</code> on separate methods. Stacking them raises <code>TypeError</code> when Python defines the class.</p>
+<h2 id="participate-in-execution">Participate in execution<a class="headerlink" href="#participate-in-execution" title="Permanent link">&para;</a></h2>
+<p>Choose a <code>@hook</code> decorator and give the method a name that describes what it does. For example, this plugin collects results from two inline calls.</p>
+<div class="language-pycon highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span><span class="w"> </span><span class="nn">daglite</span><span class="w"> </span><span class="kn">import</span> <span class="n">session</span><span class="p">,</span> <span class="n">task</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.plugins</span><span class="w"> </span><span class="kn">import</span> <span class="n">hook</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="gp">&gt;&gt;&gt; </span><span class="k">class</span><span class="w"> </span><span class="nc">Results</span><span class="p">:</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="gp">... </span>    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="gp">... </span>        <span class="bp">self</span><span class="o">.</span><span class="n">values</span> <span class="o">=</span> <span class="p">[]</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="gp">...</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="gp">... </span>    <span class="nd">@hook</span><span class="o">.</span><span class="n">after_task</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="gp">... </span>    <span class="k">def</span><span class="w"> </span><span class="nf">collect</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">result</span><span class="p">):</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="gp">... </span>        <span class="bp">self</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">result</span><span class="p">)</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="gp">...</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="gp">&gt;&gt;&gt; </span><span class="nd">@task</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="gp">... </span><span class="k">def</span><span class="w"> </span><span class="nf">square</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="gp">... </span>    <span class="k">return</span> <span class="n">x</span> <span class="o">*</span> <span class="n">x</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="gp">...</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">results</span> <span class="o">=</span> <span class="n">Results</span><span class="p">()</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="gp">&gt;&gt;&gt; </span><span class="k">with</span> <span class="n">session</span><span class="p">(</span><span class="n">plugins</span><span class="o">=</span><span class="p">[</span><span class="n">results</span><span class="p">]):</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="gp">... </span>    <span class="n">values</span> <span class="o">=</span> <span class="p">[</span><span class="n">square</span><span class="p">(</span><span class="mi">2</span><span class="p">),</span> <span class="n">square</span><span class="p">(</span><span class="mi">3</span><span class="p">)]</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">results</span><span class="o">.</span><span class="n">values</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="go">[4, 9]</span>
 </span></code></pre></div>
+<p>Write ordinary synchronous instance methods, even for async tasks. Include only the arguments you need, using the names below. Leave out defaults, variadic arguments and keyword-only parameters. Pluggy validates required argument names at registration. Hook exceptions propagate to the operation, so a before hook can prevent work.</p>
+<table>
+<thead>
+<tr>
+<th>Decorator</th>
+<th>Available arguments</th>
+<th>When it runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>@hook.before_session_start</code></td>
+<td><code>session_id</code></td>
+<td>Before the session body</td>
+</tr>
+<tr>
+<td><code>@hook.after_session_end</code></td>
+<td><code>session_id, duration</code></td>
+<td>After accepted notifications drain</td>
+</tr>
+<tr>
+<td><code>@hook.before_task</code></td>
+<td><code>metadata</code></td>
+<td>Once before execution on a cache miss or uncached call</td>
+</tr>
+<tr>
+<td><code>@hook.after_task</code></td>
+<td><code>metadata, result, duration</code></td>
+<td>After success or normal generator exhaustion, which supplies <code>result=None</code></td>
+</tr>
+<tr>
+<td><code>@hook.on_task_error</code></td>
+<td><code>metadata, error, duration</code></td>
+<td>On terminal execution failure</td>
+</tr>
+<tr>
+<td><code>@hook.before_retry</code></td>
+<td><code>metadata, attempt, error</code></td>
+<td>Before a retry, starting at attempt 1</td>
+</tr>
+<tr>
+<td><code>@hook.after_retry</code></td>
+<td><code>metadata, attempt, succeeded</code></td>
+<td>After a retry attempt</td>
+</tr>
+<tr>
+<td><code>@hook.on_cache_hit</code></td>
+<td><code>metadata, key, value</code></td>
+<td>Before returning a cached value, skipping execution hooks</td>
+</tr>
+<tr>
+<td><code>@hook.on_task_yield</code></td>
+<td><code>metadata, index</code></td>
+<td>Before each yield, starting at index 0</td>
+</tr>
+</tbody>
+</table>
+<p>Session hooks run on the caller. Task hooks run where the task runs and can see live Python objects. Durations are in seconds. Existing <code>@hook_impl</code> methods keep their original names and signatures.</p>
 <h2 id="supply-task-hooks">Supply task hooks<a class="headerlink" href="#supply-task-hooks" title="Permanent link">&para;</a></h2>
 <p>A plugin author implements <code>create_worker_plugin()</code> when the plugin needs hooks to run with a task. The method returns the component that implements those hooks. Inline and thread-backed tasks use that component from the session, and each process worker reconstructs its own instance under the same registration name.</p>
 <p>For process execution, the component class must be importable and implement <code>to_config()</code> and <code>from_config()</code> with a pickle-serializable configuration. A plugin that defines task hooks directly can use them for inline or thread-backed tasks. Daglite names the plugin if its task-side component is missing or invalid. If reconstruction fails in a worker, that worker returns the named error before it executes the task body.</p>
-<p>In the example, <code>ProgressPlugin</code> keeps its state on the coordinator. <code>AuditPlugin</code> supplies the component that publishes audit notifications from task hooks. The application uses the same registration when switching backends.</p>
-<h2 id="event-handlers">Event handlers<a class="headerlink" href="#event-handlers" title="Permanent link">&para;</a></h2>
+<h2 id="observe-lifecycle-events">Observe lifecycle events<a class="headerlink" href="#observe-lifecycle-events" title="Permanent link">&para;</a></h2>
+<p>The typed event API is being introduced in stages. This release provides registration and dispatch. Automatic task and catalog publication will follow separately. Existing log records and custom topics still use their current handlers.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.plugins</span><span class="w"> </span><span class="kn">import</span> <span class="n">CatalogEvent</span><span class="p">,</span> <span class="n">TaskEvent</span><span class="p">,</span> <span class="n">event</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="k">class</span><span class="w"> </span><span class="nc">Activity</span><span class="p">:</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    <span class="nd">@event</span><span class="o">.</span><span class="n">task</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">record_task</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">event</span><span class="p">:</span> <span class="n">TaskEvent</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="n">event</span><span class="o">.</span><span class="n">phase</span><span class="p">)</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>    <span class="nd">@event</span><span class="o">.</span><span class="n">catalog</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">record_io</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">event</span><span class="p">:</span> <span class="n">CatalogEvent</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>        <span class="nb">print</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">field</span><span class="p">,</span> <span class="n">event</span><span class="o">.</span><span class="n">action</span><span class="p">,</span> <span class="n">event</span><span class="o">.</span><span class="n">phase</span><span class="p">)</span>
+</span></code></pre></div>
+<p>Use one synchronous method with signature <code>(self, event)</code> per event family on a plugin. Daglite rejects duplicate subscriptions during session setup. Each subscriber receives a frozen snapshot with the session identity, timestamp, originating process and thread. The catalog type is available without the catalog extra.</p>
+<p>Daglite uses a separate Pluggy namespace to call subscribers in plugin registration order on the session's coordinator thread. If a subscriber raises, Daglite logs the error and continues to the next subscriber. An observer can share state with its own <code>@hook.after_session_end</code> method. An observer-only plugin needs no worker component.</p>
+<h2 id="existing-event-handlers">Existing event handlers<a class="headerlink" href="#existing-event-handlers" title="Permanent link">&para;</a></h2>
 <p>Use <code>register_event_handlers(registry)</code> to register coordinator callbacks. A task hook can call its <code>reporter.report(event_type, data)</code> to publish a notification. One coordinator thread runs these callbacks for inline, thread, and process producers. Events from an individual producer retain publication order. Events from separate producers can interleave.</p>
 <p>Publishing queues the event and lets the producer continue. Session shutdown closes backend submissions, stops the workers, and waits for accepted handlers to finish before calling <code>after_session_end</code>. An async session keeps the event loop running while it waits and finishes cleanup before propagating cancellation. Use a synchronous hook when a caller needs a decision before continuing.</p>
 <p>The coordinator queue and each process backend's event queue hold up to 1,024 pending events. If a queue is full, Daglite logs the drop and discards the incoming notification. Process transport diagnostics are logged locally on the worker. A handler exception is logged and other handlers can continue. Treat payload values as read-only after publishing.</p>
