@@ -285,7 +285,22 @@ class TaskMetadata:
 
 @dataclass
 class _TaskExecution:
-    """One invocation, shared by sync, async and streaming execution."""
+    """
+    Coordinate caching, hooks and lifecycle events for one task invocation.
+
+    The sync, async and generator wrappers each create one execution per call.
+    The wrapper runs the user function and controls when the task context is
+    active. Retries and generator yields share the same ID, start time and context.
+
+    Attributes:
+        task: The decorated task and its cache and retry settings.
+        context: Task metadata, cache store and start time for this invocation.
+        hook: Pluggy relay for synchronous hooks at the execution site.
+        reporter: Transport to the coordinator, if available.
+        stage: Source of a failure if an exception escapes (`cache`, `hook` or `body`).
+        attempt: Zero for the initial call, then one for the first retry and so on.
+        cache_key: Key computed during lookup and reused when storing a successful result.
+    """
 
     task: _BaseTask[Any, Any]
     context: TaskContext
@@ -297,9 +312,11 @@ class _TaskExecution:
 
     @property
     def metadata(self) -> TaskMetadata:
+        """Return the invocation metadata shared by all attempts and task hooks."""
         return self.context.metadata
 
     def elapsed(self) -> float:
+        """Return seconds since the invocation began, including retries and time between yields."""
         return time.perf_counter() - self.context.timestamp
 
     def publish(
@@ -311,7 +328,21 @@ class _TaskExecution:
         succeeded: bool | None = None,
         error: Exception | None = None,
     ) -> None:
-        """Snapshot only identity and transition data. Skip unobserved traffic entirely."""
+        """
+        Queue a snapshot of one task transition for coordinator subscribers.
+
+        Skip event creation when there is no reporter or no task subscriber.
+        Delivery is best effort. The snapshot includes the resolved task name and
+        execution location. It omits the input mapping, result, cache key and error text.
+
+        Args:
+            phase: Lifecycle transition to report.
+            duration: Elapsed seconds for a terminal event.
+            attempt: One-based retry number for `retrying` and `retry_finished`.
+            succeeded: Outcome of the retry for `retry_finished`.
+            error: Exception that triggered a retry or failure. The event records
+                its type name and, for `failed`, the stage where it occurred.
+        """
         if self.reporter is None or self.reporter.task_session_id is None:
             return
         self.reporter.report_task(
@@ -332,12 +363,31 @@ class _TaskExecution:
         )
 
     def call_hook(self, hook: Callable[..., Any], **kwargs: Any) -> None:
+        """
+        Run a synchronous hook with this invocation's metadata and reporter.
+
+        Leave the stage set to `hook` if the callback raises so `fail()` can
+        distinguish the hook error from a task body failure.
+
+        Args:
+            hook: Pluggy hook to invoke at the execution site.
+            **kwargs: Arguments specific to this hook, such as the result or yield index.
+        """
         self.stage = "hook"
         hook(metadata=self.metadata, reporter=self.reporter, **kwargs)
         self.stage = "body"
 
     def start(self) -> Any:
-        """A cache hit bypasses the execution hooks and has its own terminal event."""
+        """
+        Check the cache once before running the task body.
+
+        On a hit, run the cache hook and publish `cache_hit` to finish the call.
+        Otherwise, publish `started` and run the before-task hook.
+
+        Returns:
+            The cached value, including `None`, on a hit. A miss or disabled cache
+            returns `CACHE_MISS` to tell the wrapper to run the body.
+        """
         store = self.context.cache_store
         if store is not None:
             self.cache_key = self.task._compute_cache_key(self.metadata.inputs)
@@ -352,7 +402,19 @@ class _TaskExecution:
         return CACHE_MISS
 
     def retry(self, error: Exception) -> bool:
-        """Only errors from the function body reach this decision."""
+        """
+        Decide whether to run the task body again after it raises.
+
+        If a retry just failed, finish reporting that attempt before checking
+        the retry limit. Cache and hook errors bypass this decision.
+
+        Args:
+            error: Exception from the most recent call to the task body.
+
+        Returns:
+            `True` when the caller should try again. The before-retry hook has
+            already run at this point. `False` when the caller should re-raise the error.
+        """
         if self.attempt:
             self._finish_retry(False)
         if self.attempt >= self.task.retries:
@@ -371,7 +433,19 @@ class _TaskExecution:
         )
 
     def complete(self, result: Any) -> None:
-        """Publish success only after all cache writes and completion hooks succeed."""
+        """
+        Finish a successful call or a normally exhausted generator.
+
+        Write the result to the cache when enabled, then run the completion hook.
+        A successful retry publishes `retry_finished` before `completed`. If a
+        write or hook raises, the invocation fails without repeating the body.
+
+        The completion hook receives the elapsed time measured before the cache
+        write. The `completed` event includes time spent on the write and hooks.
+
+        Args:
+            result: Value returned by the task, or `None` for an exhausted generator.
+        """
         duration = self.elapsed()
         if self.cache_key is not None and self.context.cache_store is not None:
             self.stage = "cache"
@@ -382,7 +456,20 @@ class _TaskExecution:
         self.publish("completed", duration=self.elapsed())
 
     def fail(self, error: Exception) -> None:
-        """Keep cache and policy errors intact and retain the original body failure."""
+        """
+        Report a terminal failure and preserve its original cause.
+
+        For a body failure, run the error hook in task context. If the hook also
+        fails, attach a note to the `TaskError`. For cache or hook failures, publish
+        `failed` and return so the caller can re-raise the original exception.
+
+        Args:
+            error: Exception that ended the invocation.
+
+        Raises:
+            TaskError: The task body failed with no retries left. The original
+                exception is available as `__cause__`.
+        """
         duration = self.elapsed()
         secondary_error = None
         if self.stage == "body":
@@ -513,7 +600,24 @@ class _BaseTask(abc.ABC, Generic[P, R]):
 
     @contextmanager
     def _execution(self, *args: Any, **kwargs: Any) -> Generator[_TaskExecution, None, None]:
-        """Track one outcome, including cancellation and explicit generator close."""
+        """
+        Prepare one invocation and handle exceptions that escape its task wrapper.
+
+        The wrapper enters `run.context` separately. A generator can therefore
+        restore the caller's context at each yield and re-enter the same task
+        context when it resumes or closes.
+
+        The wrapper handles cache hits and successful completion. This context
+        manager reports cancellation as `cancelled` and generator exit as `closed`,
+        then re-raises each signal. Other exceptions go through `run.fail()`.
+
+        Args:
+            *args: Positional arguments passed to the task.
+            **kwargs: Keyword arguments passed to the task.
+
+        Yields:
+            The execution with its metadata, hooks, reporter and cache store resolved.
+        """
         inputs = self._bind_args(args, kwargs)
         map_index = resolve_map_index()
         metadata = TaskMetadata(
