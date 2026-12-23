@@ -8,16 +8,15 @@ from asyncio import CancelledError
 from collections.abc import Callable
 from contextlib import suppress
 from functools import wraps
-from typing import Any, TypeVar
+from typing import Any, TypeVar, overload
 
 from pluggy import HookimplMarker
 
 from daglite.plugins._lifecycle import EVENT_NAMESPACE
 from daglite.plugins._lifecycle import CatalogEvent
 from daglite.plugins._lifecycle import TaskEvent
-from daglite.plugins.hooks.markers import HOOK_NAMESPACE
-from daglite.plugins.hooks.markers import hook_impl
 
+HOOK_NAMESPACE = "daglite"
 _event_impl = HookimplMarker(EVENT_NAMESPACE)
 _F = TypeVar("_F", bound=Callable[..., Any])
 _Plugin = TypeVar("_Plugin")
@@ -25,11 +24,40 @@ _Event = TypeVar("_Event", TaskEvent, CatalogEvent)
 logger = logging.getLogger(__name__)
 
 
-def _parameters(method: Callable[..., Any]) -> tuple[str, ...]:
+def _ensure_unmarked(method: Callable[..., Any]) -> None:
     # A second Pluggy marker on the same method can silently replace the first.
     if any(hasattr(method, f"{ns}_impl") for ns in (HOOK_NAMESPACE, EVENT_NAMESPACE)):
         raise TypeError(f"Use one Daglite decorator per method on {method.__qualname__}")
 
+
+class _HookImpl:
+    """Guard both bare and configured uses of the legacy Pluggy marker."""
+
+    project_name = HOOK_NAMESPACE
+    _marker = HookimplMarker(project_name)
+
+    @overload
+    def __call__(self, function: _F, *args: Any, **kwargs: Any) -> _F: ...
+
+    @overload
+    def __call__(self, function: None = None, *args: Any, **kwargs: Any) -> Callable[[_F], _F]: ...
+
+    def __call__(
+        self, function: _F | None = None, *args: Any, **kwargs: Any
+    ) -> _F | Callable[[_F], _F]:
+        mark = self._marker(None, *args, **kwargs)
+
+        def apply(method: _F) -> _F:
+            _ensure_unmarked(method)
+            return mark(method)
+
+        return apply if function is None else apply(function)
+
+
+hook_impl = _HookImpl()
+
+
+def _parameters(method: Callable[..., Any]) -> tuple[str, ...]:
     if (
         inspect.iscoroutinefunction(method)
         or inspect.isgeneratorfunction(method)
@@ -63,6 +91,7 @@ class _NamedHook:
 def _subscriber(
     family: str, method: Callable[[_Plugin, _Event], None]
 ) -> Callable[[_Plugin, _Event], None]:
+    _ensure_unmarked(method)
     if _parameters(method) != ("self", "event"):
         raise TypeError(f"@event.{family} expects {method.__qualname__}(self, event)")
 

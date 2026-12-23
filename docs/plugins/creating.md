@@ -6,6 +6,8 @@ Use `register_plugins(...)` to set defaults for subsequent sessions, or pass `pl
 
 Daglite generates distinct names for unnamed instances. Use keyword names with `register_plugins()` or a mapping with `session(plugins=...)` when names are useful in diagnostics.
 
+Use one Daglite decorator per method. For example, a plugin can use `@hook.before_task`, `@event.task` and legacy `@hook_impl` on separate methods. Stacking them raises `TypeError` when Python defines the class.
+
 ## Participate in execution
 
 Choose a `@hook` decorator and give the method a name that describes what it does. For example, this plugin collects results from two inline calls.

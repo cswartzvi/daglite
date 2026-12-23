@@ -11,11 +11,57 @@ from pluggy import PluginValidationError
 from daglite import session
 from daglite import task
 from daglite.exceptions import TaskError
+from daglite.plugins import event
 from daglite.plugins import hook
 from daglite.plugins.hooks.markers import hook_impl
 from daglite.plugins.manager import serialize_plugin_manager
 from tests.examples.tasks import async_count_up
 from tests.examples.tasks import count_up
+
+
+@pytest.mark.parametrize("legacy", [hook_impl, hook_impl(), hook_impl(tryfirst=True)])
+@pytest.mark.parametrize("legacy_outermost", [True, False])
+def test_legacy_marker_cannot_overwrite_a_named_hook(legacy, legacy_outermost: bool) -> None:
+    outer, inner = (legacy, hook.before_task) if legacy_outermost else (hook.before_task, legacy)
+    with pytest.raises(TypeError, match="one Daglite decorator.*check"):
+
+        class Policy:
+            @outer
+            @inner
+            def check(self, metadata):
+                pass
+
+
+@pytest.mark.parametrize("outer, inner", [(hook_impl, event.task), (event.task, hook_impl)])
+def test_legacy_marker_cannot_share_an_event_subscriber(outer, inner) -> None:
+    with pytest.raises(TypeError, match="one Daglite decorator.*observe"):
+
+        class Observer:
+            @outer
+            @inner
+            def observe(self, event):
+                pass
+
+
+def test_configured_legacy_marker_retains_specname_and_order() -> None:
+    calls = []
+
+    class Policy:
+        @hook_impl(specname="before_node_execute", tryfirst=True)
+        def check(self, metadata):
+            calls.append(("check", metadata.name))
+
+        @hook.before_task
+        def record(self, metadata):
+            calls.append(("record", metadata.name))
+
+    @task
+    def compute() -> int:
+        return 42
+
+    with session(plugins=Policy()):
+        assert compute() == 42
+    assert calls == [("check", "compute"), ("record", "compute")]
 
 
 def test_named_hooks_accept_argument_subsets_and_coexist_with_hook_impl(tmp_path: Path) -> None:
