@@ -24,7 +24,9 @@ Use Pydantic for annotation-based parsing and coercion, strict revalidation, and
 
 One consumer dispatches notification events to coordinator plugins. That lets stateful handlers rely on serialized dispatch and gives shutdown a point at which it can confirm handler completion. Let synchronous hooks control policy where their contract allows it. Run observability outside task retry decisions.
 
-Send process-worker logs through the event path. Install forwarding at worker startup so standard library loggers work, and keep logging handlers and formatting under coordinator control. Applications register each plugin once. Plugin authors supply a task-side component when they need hooks to run with the task. Rebuild that component under the same registration name in each process, and leave coordinator state with its owner.
+Give ordinary process logs a separate bounded queue and listener. Log replay can then continue while an event subscriber is busy, and a burst of logs cannot fill the event queue. Install forwarding at worker startup and keep handlers and formatting under coordinator control. Lifecycle logging stays an event subscriber. Match logs and events using task IDs because their delivery order can differ.
+
+Applications register each plugin once. Plugin authors supply a task-side component when they need hooks to run with the task. Rebuild that component under the same registration name in each process, and leave coordinator state with its owner.
 
 ## Treat cached results as disposable
 

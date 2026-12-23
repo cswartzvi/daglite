@@ -12,18 +12,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
 
 from typing_extensions import override
 
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
 from daglite.backends.base import Backend
-from daglite.plugins._events import EVENT_QUEUE_SIZE
 from daglite.plugins._worker import WorkerPluginError
 
 if TYPE_CHECKING:
-    from daglite.logging._worker import WorkerLogLevels
+    from daglite.logging._worker import WorkerLogging
+    from daglite.plugins._events import TaskPublisher
 
 _process_plugin_error: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_process_plugin_error", default=None
@@ -133,31 +132,22 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
-        from daglite.logging._worker import snapshot_worker_log_levels
+        from daglite.logging._worker import setup_worker_logging
 
         assert self._session is not None
         context_data = context.to_dict()
         plugins = (plugin for _, plugin in self._session.plugin_manager.list_name_plugin())
-        log_levels = snapshot_worker_log_levels(plugins)
+        events = self._session._event_processor
 
         with ExitStack() as cleanup:
-            # A queue server acknowledges accepted events without a worker feeder thread.
-            # A worker exit can then lose its own in-flight event without corrupting the queue.
-            queue_manager = cleanup.enter_context(self._mp_context.Manager())
-            event_queue = queue_manager.Queue(maxsize=EVENT_QUEUE_SIZE)
-
-            event_processor = self._session._event_processor
-            source_id = event_processor.add_source(event_queue)
-            cleanup.callback(event_processor.remove_source, source_id)
-
-            payload = _ProcessPayload(
-                context_data=context_data,
-                event_queue=event_queue,
-                task_session_id=self._session.session_id
-                if event_processor.has_task_observers
-                else None,
-                log_levels=log_levels,
+            # The queue server retains accepted messages even if a worker exits abruptly.
+            # Both consumers drain after executor.shutdown() and before the server stops.
+            manager = cleanup.enter_context(self._mp_context.Manager())
+            publisher = cleanup.enter_context(
+                events.worker_publisher(manager, self._session.session_id)
             )
+            logging_config = cleanup.enter_context(setup_worker_logging(manager, plugins))
+            payload = _ProcessPayload(context_data, publisher, logging_config)
 
             self._executor = ProcessPoolExecutor(
                 max_workers=self._settings.max_parallel_processes,
@@ -197,9 +187,8 @@ class _ProcessPayload:
     """Serializable bundle sent to ``ProcessPoolExecutor`` workers via the initializer."""
 
     context_data: dict[str, Any]
-    event_queue: Any
-    task_session_id: UUID | None
-    log_levels: WorkerLogLevels
+    task_publisher: TaskPublisher | None
+    logging: WorkerLogging
 
 
 @dataclass(frozen=True)
@@ -231,20 +220,9 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     context variable so that tasks have access to session infrastructure (events, plugins,
     cache).
     """
-    from daglite.logging._worker import install_worker_log_forwarding
-    from daglite.plugins._events import TaskPublisher
-    from daglite.plugins._events import WorkerTransport
-
-    transport = WorkerTransport(payload.event_queue)
-    install_worker_log_forwarding(transport.send_log, payload.log_levels)
-    publisher = (
-        TaskPublisher(payload.task_session_id, transport.send_event)
-        if payload.task_session_id is not None
-        else None
-    )
-
+    payload.logging.install()
     try:
-        ctx = BackendContext.from_dict(payload.context_data, _task_publisher=publisher)
+        ctx = BackendContext.from_dict(payload.context_data, _task_publisher=payload.task_publisher)
     except WorkerPluginError as exc:
         # ProcessPoolExecutor masks initializer exceptions as BrokenProcessPool.
         # Report the named error through the task future before invoking the callable.

@@ -42,7 +42,7 @@ Write ordinary synchronous instance methods, even for async tasks. Include only 
 | Decorator | Available arguments | When it runs |
 | --- | --- | --- |
 | `@hook.before_session_start` | `session_id` | Before the session body |
-| `@hook.after_session_end` | `session_id, duration` | After accepted notifications drain |
+| `@hook.after_session_end` | `session_id, duration` | After accepted lifecycle events and worker logs drain |
 | `@hook.before_task` | `metadata` | Once before execution on a cache miss or uncached call |
 | `@hook.after_task` | `metadata, result, duration` | After success or normal generator exhaustion, which supplies `result=None` |
 | `@hook.on_task_error` | `metadata, error, duration` | When the task body fails and has no retries left |
@@ -110,10 +110,10 @@ Read the collected events after the session exits. A task can return before its 
 
 ## Delivery and shutdown
 
-One coordinator thread handles lifecycle events and replays [process logs](built-in.md#worker-logging). Each producer's notifications retain their order. Notifications from different producers can interleave.
+One coordinator thread dispatches the session's typed lifecycle events. Inline and thread-backed tasks share a local event queue. Each process backend in a session gets a queue and listener for [worker logs](built-in.md#worker-logging). Daglite creates a separate process event queue when the session has task subscribers.
 
-Publishing queues the event and lets the producer continue. Session shutdown closes backend submissions, stops the workers, and waits for accepted handlers to finish before calling `after_session_end`. An async session keeps the event loop running while it waits and finishes cleanup before propagating cancellation. Use a synchronous hook when a caller needs a decision before continuing.
+Each producer's events retain their order, as do its forwarded log records. Different producers can interleave. Logs and events can arrive in either order, so a worker's last log message may appear after the task's completion message. A shared Python logging handler can still serialize writes from both threads.
 
-The coordinator queue and each process backend's queue hold up to 1,024 pending notifications each. If a queue is full, Daglite logs the drop and discards the incoming notification. Process transport diagnostics stay on the worker.
+Each queue holds up to 1,024 items. If a queue is full, Daglite drops the incoming item and logs a warning. Workers use Python pickle between trusted local processes and report transport and serialization failures locally. If a worker exits abruptly, accepted items remain available for dispatch. Items in transit may be lost.
 
-Daglite uses Python pickle between trusted local processes. Workers log serialization failures locally. If a worker exits abruptly, notifications already accepted by the queue remain available for dispatch. A notification still in transit may be lost.
+On graceful shutdown, Daglite closes backend submissions, stops workers and waits for handlers to finish processing accepted events and log records before calling `@hook.after_session_end`. An async session keeps the event loop running while it waits and finishes cleanup before propagating cancellation.

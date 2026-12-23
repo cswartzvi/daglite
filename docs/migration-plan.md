@@ -63,12 +63,20 @@ With subscribers A, B and C registered in that order, C still runs when B raises
 
 An independent subscriber sees one sequence with zero, one or two lifecycle loggers. Check cache hits, retry ordering, errors, cancellation and early generator close across sync and async execution. Observer failures never repeat a computation.
 
-#### Plugin PR 3 — retire arbitrary event publication
+#### Plugin PR 3 — retire arbitrary event publication ([#107](https://github.com/cswartzvi/daglite/pull/107))
 
 - [x] Connect the processor directly to the typed dispatcher and private log receiver. Remove `EventRegistry`, `register_event_handlers`, public topic publication, the hook `reporter` argument and the unused remote reporter.
 - [x] Document the [breaking changes](plugins/migrating.md), map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.
 
 Retest queue overflow, invalid messages, worker loss, log replay and draining accepted events before final reporting.
+
+#### Plugin PR 3.1 — separate worker logging from lifecycle events
+
+- [x] Give each session process backend its own bounded log queue and listener. Reuse its queue manager and replay records through the original named logger on the coordinator. Keep standard worker logging available without plugins.
+- [x] Reserve the event processor for typed lifecycle subscriptions. Create a process event queue only when a subscriber needs it. Keep lifecycle logging on the event thread.
+- [x] Verify that each queue makes progress while the other consumer is blocked. Cover overflow, serialization and handler failures, pool startup failure and abrupt worker exit. Drain both queues before final session hooks.
+
+Each producer retains its order within each queue. [Logs and events can arrive in either order](plugins/creating.md#delivery-and-shutdown). Match records by task ID.
 
 #### Plugin PR 4 — standalone catalog instrumentation
 

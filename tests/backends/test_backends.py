@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
@@ -43,6 +44,7 @@ def _boom(x: int) -> int:
 
 def _run_task_and_exit() -> None:
     double(1)
+    logging.getLogger("test.abrupt").warning("before worker exit")
     _exit(1)
 
 
@@ -81,22 +83,35 @@ class TestProcessSubmission:
                     backend.submit(_boom, (1,), map_index=9).result(timeout=10)
                 assert worker.submit(resolve_map_index).result(timeout=10) is None
 
-    def test_failed_process_start_releases_registered_event_queue(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_failed_process_start_releases_both_queues(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         closed: list[bool] = []
+        queues: list[queue.Queue[object]] = []
+
+        class Observer:
+            @event.task
+            def record(self, event: TaskEvent) -> None:
+                pass
 
         class TrackedManager:
             def __enter__(self):
                 return self
 
             def __exit__(self, *args) -> None:
-                closed.append(True)
+                closed.append(
+                    "pool startup" in caplog.messages and not ctx._event_processor._sources
+                )
 
             def Queue(self, *, maxsize: int) -> queue.Queue[object]:
-                return queue.Queue(maxsize=maxsize)
+                queues.append(queue.Queue(maxsize=maxsize))
+                return queues[-1]
 
-        def fail_to_start_pool(**_kwargs: Any) -> None:
+        def fail_to_start_pool(**kwargs: Any) -> None:
+            (payload,) = kwargs["initargs"]
+            payload.logging.sender.send(
+                {"name": "test.startup", "levelno": logging.WARNING, "msg": "pool startup"}
+            )
             raise ValueError("cannot start worker pool")
 
         monkeypatch.setattr(
@@ -104,15 +119,17 @@ class TestProcessSubmission:
         )
         monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
 
-        with session() as ctx:
+        with session(plugins=Observer()) as ctx:
             mgr = BackendManager.get_active()
             with pytest.raises(ValueError, match="cannot start worker pool"):
                 mgr.get("process")
 
+            assert len(queues) == 2
             assert closed == [True]
-            assert not ctx._event_processor._sources
 
-    def test_worker_exit_preserves_an_accepted_notification(self) -> None:
+    def test_worker_exit_preserves_accepted_events_and_logs(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         received: list[TaskEvent] = []
 
         class Observer:
@@ -126,6 +143,7 @@ class TestProcessSubmission:
             with pytest.raises(BrokenProcessPool):
                 result.result(timeout=15)
 
+        assert caplog.messages.count("before worker exit") == 1
         assert [item.phase for item in received] == ["started", "completed"]
         assert received[0].task_id == received[1].task_id
         assert all(item.name == "double" and item.process_id != getpid() for item in received)

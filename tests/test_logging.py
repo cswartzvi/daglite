@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+from asyncio import CancelledError
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Full
+from queue import Queue
+from threading import Event
 from typing import Any
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -18,18 +22,19 @@ from rich.logging import RichHandler
 from daglite import map_tasks
 from daglite import session
 from daglite import task
+from daglite._transport import TRANSPORT_DIAGNOSTIC
+from daglite._transport import WorkerSender
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
 from daglite.logging._worker import WorkerLogHandler
+from daglite.logging._worker import replay_worker_log
+from daglite.logging._worker import setup_worker_logging
 from daglite.logging._worker import snapshot_worker_log_levels
-from daglite.logging._worker import worker_log_receiver
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
-from daglite.plugins._events import TRANSPORT_DIAGNOSTIC
-from daglite.plugins._events import WorkerTransport
 from daglite.settings import DagliteSettings
 
 
@@ -90,7 +95,7 @@ class TestWorkerLogHandler:
     ) -> None:
         queue = Mock()
         queue.put_nowait.side_effect = [failure, None]
-        handler = WorkerLogHandler(WorkerTransport(queue).send_log)
+        handler = WorkerLogHandler(WorkerSender(queue, "log").send)
         worker_logger = logging.getLogger("daglite")
         monkeypatch.setattr(worker_logger, "handlers", [])
         monkeypatch.setattr(worker_logger, "propagate", True)
@@ -146,8 +151,7 @@ class TestWorkerLogHandler:
         monkeypatch.setattr(logger, "propagate", False)
         record = logging.LogRecord(logger.name, logging.WARNING, "t.py", 1, "message", (), None)
 
-        receive = worker_log_receiver([])
-        receive(vars(record))
+        replay_worker_log(vars(record))
 
         assert caplog.messages == ["message"]
         send_log.assert_not_called()
@@ -198,6 +202,92 @@ class TestWorkerLogHandler:
         assert "ValueError: Test error" in payload["exc_text"]
 
 
+class TestWorkerLogListener:
+    def test_drains_a_full_queue_before_stopping(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        entered, release, stopping = Event(), Event(), Event()
+        messages: list[str] = []
+
+        class Recorder(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if record.msg == "first":
+                    entered.set()
+                    assert release.wait(timeout=5)
+                messages.append(record.getMessage())
+
+        target = logging.getLogger("test.full")
+        monkeypatch.setattr(target, "handlers", [Recorder()])
+        monkeypatch.setattr(target, "propagate", False)
+        manager = Mock()
+        manager.Queue.return_value = Queue(maxsize=1)
+
+        def run() -> None:
+            with setup_worker_logging(manager, []) as config:
+                send = config.sender.send
+                send({"name": target.name, "levelno": logging.WARNING, "msg": "first"})
+                assert entered.wait(timeout=5)
+                for msg in ("second", "dropped"):
+                    send({"name": target.name, "levelno": logging.WARNING, "msg": msg})
+                stopping.set()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            finished = executor.submit(run)
+            try:
+                assert stopping.wait(timeout=5)
+                with pytest.raises(TimeoutError):
+                    finished.result(timeout=0.2)
+            finally:
+                release.set()
+            finished.result(timeout=5)
+
+        assert messages == ["first", "second"]
+        assert "Worker log queue is full" in caplog.text
+
+    @pytest.mark.parametrize("failure", [OSError, CancelledError])
+    def test_replay_and_diagnostic_failures_do_not_abort_drain(
+        self, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
+    ) -> None:
+        target = logging.getLogger("test.replay")
+        handle = Mock(side_effect=[failure("replay failed"), None])
+        monkeypatch.setattr(target, "handle", handle)
+        diagnostics = Mock(side_effect=failure("diagnostic failed"))
+        monkeypatch.setattr(logging.getLogger("daglite.logging._worker"), "exception", diagnostics)
+        manager = Mock()
+        manager.Queue.return_value = Queue()
+        with setup_worker_logging(manager, []) as config:
+            for msg in ("raises", "after"):
+                config.sender.send({"name": target.name, "levelno": logging.WARNING, "msg": msg})
+
+        diagnostics.assert_called_once()
+        assert [call.args[0].msg for call in handle.call_args_list] == ["raises", "after"]
+
+    def test_bad_payload_does_not_prevent_later_replay(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        manager = Mock()
+        queue = manager.Queue.return_value = Queue()
+        with setup_worker_logging(manager, []) as config:
+            config.sender.send({"callback": lambda: None})
+            queue.put("invalid")
+            queue.put(b"bad pickle")
+            config.sender.send(["invalid fields"])
+            config.sender.send({"name": "test.good", "levelno": logging.WARNING, "msg": "after"})
+
+        assert "Could not enqueue worker log" in caplog.text
+        assert caplog.messages.count("Could not replay a worker log record") == 3
+        assert caplog.messages.count("after") == 1
+
+    def test_queue_disconnect_stops_listener(self, caplog: pytest.LogCaptureFixture) -> None:
+        manager = Mock()
+        queue = manager.Queue.return_value
+        queue.get.side_effect = EOFError
+        queue.put.side_effect = EOFError
+        with setup_worker_logging(manager, []):
+            pass
+        assert "Worker log queue closed before it drained" in caplog.text
+
+
 class TestCentralizedLoggingPlugin:
     def test_default_level(self) -> None:
         plugin = CentralizedLoggingPlugin()
@@ -208,29 +298,26 @@ class TestCentralizedLoggingPlugin:
             CentralizedLoggingPlugin(logging.WARNING),
             CentralizedLoggingPlugin(logging.INFO),
         ]
-        assert snapshot_worker_log_levels(plugins).minimum == logging.INFO
-        receive = worker_log_receiver(plugins)
+        levels = snapshot_worker_log_levels(plugins)
+        assert levels.minimum == logging.INFO
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            receive(vars(record))
+            replay_worker_log(vars(record), minimum=levels.minimum)
         assert caplog.messages == ["info"]
 
     def test_filtered_by_level(self, caplog) -> None:
-        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.WARNING)])
         info = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            receive(vars(info))
+            replay_worker_log(vars(info), minimum=logging.WARNING)
         assert "info" not in caplog.text
 
     def test_coordinator_logger_level_is_respected(self, caplog) -> None:
-        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.DEBUG)])
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.WARNING, logger=record.name):
-            receive(vars(record))
+            replay_worker_log(vars(record), minimum=logging.DEBUG)
         assert caplog.records == []
 
     def test_restores_log_record_fields_and_exception_text(self, caplog) -> None:
-        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.INFO)])
         record = logging.LogRecord(
             "test.logger", logging.ERROR, "/worker/module.py", 123, "failed", (), None, "do_work"
         )
@@ -241,7 +328,7 @@ class TestCentralizedLoggingPlugin:
         record.levelname = "CUSTOM"
         payload = {**vars(record), "daglite_task_name": "test_task"}
         with caplog.at_level(logging.INFO):
-            receive(payload)
+            replay_worker_log(payload, minimum=logging.INFO)
         restored = caplog.records[-1]
         assert restored.getMessage() == "failed"
         assert restored.pathname == "/worker/module.py"

@@ -1,4 +1,4 @@
-"""Transport typed lifecycle events and process logs to one session consumer."""
+"""Deliver typed lifecycle events to subscribers on one coordinator thread."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import logging
 import pickle
 from asyncio import CancelledError
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Sequence
+from contextlib import contextmanager
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
@@ -17,18 +19,21 @@ from threading import Event
 from threading import Lock
 from threading import Thread
 from threading import current_thread
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
 from uuid import uuid4
 
+from daglite._transport import WorkerSender
 from daglite.plugins._lifecycle import CatalogEvent
 from daglite.plugins._lifecycle import TaskEvent
 from daglite.plugins._lifecycle import build_event_manager
 
+if TYPE_CHECKING:
+    from multiprocessing.managers import SyncManager
+
 logger = logging.getLogger(__name__)
 
 EVENT_QUEUE_SIZE = 1024
-TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,49 +42,6 @@ class TaskPublisher:
 
     session_id: UUID
     send: Callable[[TaskEvent], None]
-
-
-@dataclass(frozen=True, slots=True)
-class _WorkerLog:
-    """Sanitized record fields for private replay through Python logging."""
-
-    fields: dict[str, Any]
-
-
-def _report_drop(error: BaseException, *, worker: bool) -> None:
-    """Keep diagnostics out of the failing queue and out of the task outcome."""
-    extra = {TRANSPORT_DIAGNOSTIC: True} if worker else None
-    with suppress(Exception, CancelledError):
-        if isinstance(error, Full):
-            queue = "worker" if worker else "coordinator"
-            logger.warning("Dropping notification because the %s queue is full", queue, extra=extra)
-        else:
-            logger.exception("Could not enqueue notification", extra=extra)
-
-
-class _ProcessQueue(Protocol):
-    def put_nowait(self, payload: bytes, /) -> None: ...
-
-
-class WorkerTransport:
-    """Send lifecycle snapshots and ordinary log records over the same bounded IPC queue."""
-
-    def __init__(self, queue: _ProcessQueue) -> None:
-        self._queue = queue
-
-    def send_log(self, fields: dict[str, Any]) -> None:
-        """Forward a process log record to the coordinator's single log receiver."""
-        self._send(_WorkerLog(fields))
-
-    def send_event(self, event: TaskEvent | CatalogEvent) -> None:
-        """Forward a typed lifecycle snapshot to coordinator subscribers."""
-        self._send(event)
-
-    def _send(self, message: TaskEvent | CatalogEvent | _WorkerLog) -> None:
-        try:
-            self._queue.put_nowait(pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
-        except (Exception, CancelledError) as exc:
-            _report_drop(exc, worker=True)
 
 
 class _EventQueue(Protocol):
@@ -99,13 +61,10 @@ class EventProcessor:
     def __init__(
         self,
         *,
-        log_receiver: Callable[[dict[str, Any]], None],
         plugins: Sequence[tuple[str, object]] = (),
         max_pending: int = EVENT_QUEUE_SIZE,
     ) -> None:
-        self._log_receiver = log_receiver
         self._observers = build_event_manager(plugins)
-        # A process only needs the subscription flag. Observer instances stay here.
         self.has_task_observers = bool(self._observers.hook.task.get_hookimpls())
         self._local: Queue[TaskEvent | CatalogEvent] = Queue(maxsize=max_pending)
         self._sources: dict[UUID, _EventSource] = {}
@@ -133,7 +92,27 @@ class EventProcessor:
                 self._local.put_nowait(event)
                 self._wake.set()
         except (Exception, CancelledError) as exc:
-            _report_drop(exc, worker=False)
+            with suppress(Exception, CancelledError):
+                if isinstance(exc, Full):
+                    logger.warning("Dropping event because the coordinator queue is full")
+                else:
+                    logger.exception("Could not enqueue an event")
+
+    @contextmanager
+    def worker_publisher(
+        self, manager: SyncManager, session_id: UUID
+    ) -> Generator[TaskPublisher | None, None, None]:
+        """Attach a process queue only for subscribed tasks and drain it after pool shutdown."""
+        if not self.has_task_observers:
+            yield None
+            return
+
+        queue = manager.Queue(maxsize=EVENT_QUEUE_SIZE)
+        source_id = self.add_source(queue)
+        try:
+            yield TaskPublisher(session_id, WorkerSender(queue, "event").send)
+        finally:
+            self.remove_source(source_id)
 
     def add_source(self, queue: _EventQueue) -> UUID:
         """Attach an IPC queue from a running backend."""
@@ -244,15 +223,12 @@ class EventProcessor:
 
     def _handle(self, event: object) -> None:
         try:
-            if isinstance(event, _WorkerLog):
-                self._log_receiver(event.fields)
-            elif isinstance(event, TaskEvent) and event.schema_version == 1:
+            if isinstance(event, TaskEvent) and event.schema_version == 1:
                 self._observers.hook.task(event=event)
             elif isinstance(event, CatalogEvent) and event.schema_version == 1:
                 self._observers.hook.catalog(event=event)
             else:
                 logger.warning("Ignoring an invalid plugin event envelope")
         except (Exception, CancelledError):
-            # A coordinator logging handler can fail during replay or diagnostics.
             with suppress(Exception, CancelledError):
                 logger.exception("Could not dispatch a notification")

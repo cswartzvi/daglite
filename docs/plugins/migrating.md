@@ -44,7 +44,9 @@ Delete both methods and subscribe to `completed` on the coordinator. A plugin th
 
 Read the counter after session exit or in `@hook.after_session_end`, once accepted notifications have drained. Delivery is [best effort](creating.md#delivery-and-shutdown). Use the task result to confirm success. A cache hit has its own `cache_hit` phase.
 
-For the six former `daglite-logging-node-*` topics, use the [topic-to-phase table](built-in.md#migrating-logging-topics). For ordinary worker logs, replace the `daglite.logging` topic with a standard Python logging handler on the coordinator. Sessions forward process logs automatically.
+For the six former `daglite-logging-node-*` topics, use the [topic-to-phase table](built-in.md#migrating-logging-topics). For ordinary worker logs, replace the `daglite.logging` topic with a standard Python logging handler on the coordinator. Sessions [forward process logs](built-in.md#worker-logging) automatically.
+
+Logs and lifecycle events arrive independently. To match a worker log to its task, compare the record's `daglite_task_id` with `str(event.task_id)`.
 
 ## Keep hooks that need live objects
 

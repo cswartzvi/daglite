@@ -171,13 +171,10 @@ def _build_context(
 
 def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcessor]:
     """Share the resolved session registrations with the coordinator's event processor."""
-    from daglite.logging._worker import worker_log_receiver
     from daglite.plugins.manager import build_plugin_manager
 
     plugin_manager = build_plugin_manager(plugins)
-    registered = plugin_manager.list_name_plugin()
-    receive_log = worker_log_receiver(plugin for _, plugin in registered)
-    return plugin_manager, EventProcessor(plugins=registered, log_receiver=receive_log)
+    return plugin_manager, EventProcessor(plugins=plugin_manager.list_name_plugin())
 
 
 def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> CacheStore | None:

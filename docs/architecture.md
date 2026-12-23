@@ -17,9 +17,10 @@ flowchart LR
     Runtime --> Hooks["Synchronous Pluggy hooks"]
     Runtime --> Events["Events"]
     Parallel --> Events
-    Runtime --> LoggingBridge["Worker logging integration"]
+    Parallel --> LoggingBridge["Worker log listener"]
     LoggingBridge --> Logging
-    LoggingBridge --> Events
+    Events --> Lifecycle["Lifecycle logging plugin"]
+    Lifecycle --> Logging
     Catalog --> Adapters["Validation and format adapters"]
 ```
 
@@ -57,9 +58,9 @@ A workflow reuses an enclosing session by default. An explicit isolated session 
 
 ## Events, hooks, and logging
 
-Producers enqueue notifications for one coordinator consumer. Use typed envelopes with event and schema identity, session and task identity where available, worker identity, and timestamp. Payloads crossing a process boundary use an explicit, tested serialization contract. Document per-producer ordering, queue limits, and how serialization failures, overload, and worker loss are reported.
+One coordinator thread dispatches typed lifecycle events for each session. Event records carry schema, session, worker and timestamp information, plus task identity where available. Each process backend forwards ordinary Python logs on a separate bounded queue with its own listener. A busy log queue cannot displace a task event. Each producer's order is preserved within each queue. See [delivery and shutdown](plugins/creating.md#delivery-and-shutdown) for limits and failure behavior.
 
-On graceful shutdown, close submissions, stop or join producers as appropriate, and drain accepted events through completed handlers before final reporting. A flush is a barrier in the dispatch path. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.
+On graceful shutdown, close submissions, stop or join producers as appropriate, and wait for handlers to finish processing accepted events and logs before final reporting. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.
 
 User and library code can use `logging.getLogger(__name__)`. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Daglite’s bundled handlers use `TaskContextFilter` to fill missing task fields while preserving explicit values and forwarded metadata. Applications can attach the same filter to their own handlers.
 
