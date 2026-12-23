@@ -8,7 +8,9 @@ from inspect import isclass
 from typing import Any, TypedDict
 
 from pluggy import PluginManager
+from pluggy import PluginValidationError
 
+from daglite.plugins._lifecycle import build_event_manager
 from daglite.plugins._worker import WorkerPluginError
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.base import WorkerPluginProvider
@@ -95,7 +97,15 @@ def _register_plugin(manager: PluginManager, plugin: object, *, name: str | None
         raise ValueError("Plugin registration requires a non-empty name.")
 
     if name != existing:
-        manager.register(plugin, name=name)
+        # Invalid defaults would otherwise break every subsequent session.
+        if manager is _PLUGIN_MANAGER:
+            build_event_manager([(name, plugin)])
+        try:
+            manager.register(plugin, name=name)
+        except PluginValidationError:
+            # Pluggy stores the registration before validating the methods.
+            manager.unregister(name=name)
+            raise
 
 
 def build_plugin_manager(plugins: object | None, registry: EventRegistry) -> PluginManager:

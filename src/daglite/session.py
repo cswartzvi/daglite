@@ -166,11 +166,7 @@ def _build_context(
 
 
 def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcessor]:
-    """
-    Creates a plugin manager and event processor for this session.
-
-    Follows the same pattern as `engine._setup_plugin_system`.
-    """
+    """Share the resolved session registrations with the coordinator's event processor."""
     from daglite.logging._worker import register_worker_log_receiver
     from daglite.plugins.events import EventProcessor
     from daglite.plugins.events import EventRegistry
@@ -178,10 +174,9 @@ def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcesso
 
     registry = EventRegistry()
     plugin_manager = build_plugin_manager(plugins, registry)
-    register_worker_log_receiver(
-        registry, (plugin for _, plugin in plugin_manager.list_name_plugin())
-    )
-    event_processor = EventProcessor(registry)
+    registered = plugin_manager.list_name_plugin()
+    register_worker_log_receiver(registry, (plugin for _, plugin in registered))
+    event_processor = EventProcessor(registry, plugins=registered)
     return plugin_manager, event_processor
 
 

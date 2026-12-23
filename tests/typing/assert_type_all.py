@@ -11,11 +11,16 @@ composition primitives.
 
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
+from uuid import UUID
 
 from typing_extensions import assert_type
 
 from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
+from daglite.plugins import CatalogEvent
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
+from daglite.plugins import hook
 
 from ..examples.tasks import add
 from ..examples.tasks import async_add
@@ -113,3 +118,28 @@ async def test_async_workflow_return_types() -> None:
     """Verify that `@workflow` produces the correct return types for async workflows."""
     assert_type(await async_workflow(x=1, y=2), int)
     assert_type(await named_async_workflow(x=1, y=2), int)
+
+
+# region Plugin assertions
+
+
+class RunObserver:
+    @hook.after_session_end
+    def finish(self, duration: float) -> None:
+        assert_type(duration, float)
+
+    @event.task
+    def observe_task(self, event: TaskEvent) -> None:
+        assert_type(event.task_id, UUID)
+        assert_type(event.map_index, int | None)
+
+    @event.catalog
+    def observe_io(self, event: CatalogEvent) -> None:
+        assert_type(event.operation_id, UUID)
+        assert_type(event.task_id, UUID | None)
+
+
+def check_plugin_methods(plugin: RunObserver, task: TaskEvent, catalog: CatalogEvent) -> None:
+    assert_type(plugin.finish(0.5), None)
+    assert_type(plugin.observe_task(task), None)
+    assert_type(plugin.observe_io(catalog), None)

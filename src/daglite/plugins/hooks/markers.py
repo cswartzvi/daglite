@@ -6,7 +6,7 @@ For more information, please see: https://pluggy.readthedocs.io/en/stable/#marki
 
 import pluggy
 
-HOOK_NAMESPACE = "daglite"
+from daglite.plugins._decorators import HOOK_NAMESPACE as HOOK_NAMESPACE
+from daglite.plugins._decorators import hook_impl as hook_impl
 
 hook_spec = pluggy.HookspecMarker(HOOK_NAMESPACE)
-hook_impl = pluggy.HookimplMarker(HOOK_NAMESPACE)
