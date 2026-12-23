@@ -227,5 +227,14 @@ def test_hook_requires_the_instance_parameter() -> None:
     def no_instance(metadata):
         pass
 
-    with pytest.raises(TypeError, match="self"):
+    with pytest.raises(TypeError, match="no_instance.*self"):
         hook.before_task(no_instance)
+
+
+def test_invalid_callable_without_qualname_reports_its_class() -> None:
+    class Callback:
+        def __call__(self, metadata):
+            pass
+
+    with pytest.raises(TypeError, match="Callback.*self"):
+        hook.before_task(Callback())

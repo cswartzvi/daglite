@@ -6,6 +6,7 @@ import logging
 import pickle
 from asyncio import CancelledError
 from collections.abc import Iterator
+from functools import partial
 from queue import Queue
 from threading import Lock
 from threading import get_ident
@@ -89,6 +90,26 @@ def test_named_observers_keep_registration_order_after_failure(
     assert calls == [(label, record.task_id) for record in records for label in "ABC"]
     assert len(diagnostics) == 2
     assert all("observer failed" in message for message in diagnostics)
+
+
+def test_subscriber_without_qualname_logs_callable_type_and_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(self: object, event: TaskEvent) -> None:
+        raise ValueError("observer failed")
+
+    class Observer:
+        observe = event.task(partial(fail))
+
+    logger = logging.getLogger("daglite.plugins")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    with session(plugins=Observer()) as ctx:
+        assert ctx.event_processor is not None
+        ctx.event_processor.dispatch(_task(ctx.session_id))
+
+    assert any("partial" in message for message in caplog.messages)
+    assert "ValueError: observer failed" in caplog.text
 
 
 def test_typed_and_legacy_events_share_one_consumer_and_drain_before_session_end() -> None:

@@ -24,10 +24,14 @@ _Event = TypeVar("_Event", TaskEvent, CatalogEvent)
 logger = logging.getLogger(__name__)
 
 
+def _method_name(method: Callable[..., Any]) -> str:
+    return getattr(method, "__qualname__", type(method).__qualname__)
+
+
 def _ensure_unmarked(method: Callable[..., Any]) -> None:
     # A second Pluggy marker on the same method can silently replace the first.
     if any(hasattr(method, f"{ns}_impl") for ns in (HOOK_NAMESPACE, EVENT_NAMESPACE)):
-        raise TypeError(f"Use one Daglite decorator per method on {method.__qualname__}")
+        raise TypeError(f"Use one Daglite decorator per method on {_method_name(method)}")
 
 
 class _HookImpl:
@@ -63,18 +67,20 @@ def _parameters(method: Callable[..., Any]) -> tuple[str, ...]:
         or inspect.isgeneratorfunction(method)
         or inspect.isasyncgenfunction(method)
     ):
-        raise TypeError(f"{method.__qualname__} must be a synchronous method")
+        raise TypeError(f"{_method_name(method)} must be a synchronous method")
 
     # Pluggy supplies only required positional parameters. Reject parameters
     # it would silently omit before registering a partially working plugin.
     parameters = inspect.signature(method).parameters
     if next(iter(parameters), None) != "self":
-        raise TypeError(f"{method.__qualname__} must be an instance method with self first")
+        raise TypeError(f"{_method_name(method)} must be an instance method with self first")
     for param in parameters.values():
         if param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) or (
             param.default is not param.empty
         ):
-            raise TypeError(f"{method.__qualname__} requires positional arguments without defaults")
+            raise TypeError(
+                f"{_method_name(method)} requires positional arguments without defaults"
+            )
     return tuple(parameters)
 
 
@@ -84,7 +90,7 @@ class _NamedHook:
 
     def __call__(self, method: _F) -> _F:
         if "reporter" in _parameters(method):
-            raise TypeError(f"{method.__qualname__} cannot request reporter through @hook")
+            raise TypeError(f"{_method_name(method)} cannot request reporter through @hook")
         return hook_impl(method, specname=self.spec)
 
 
@@ -93,7 +99,7 @@ def _subscriber(
 ) -> Callable[[_Plugin, _Event], None]:
     _ensure_unmarked(method)
     if _parameters(method) != ("self", "event"):
-        raise TypeError(f"@event.{family} expects {method.__qualname__}(self, event)")
+        raise TypeError(f"@event.{family} expects {_method_name(method)}(self, event)")
 
     # Protect each subscription individually. An exception escaping to
     # Pluggy would skip every remaining subscriber to this event.
@@ -104,7 +110,7 @@ def _subscriber(
         except (Exception, CancelledError):
             # An application logging handler can itself raise.
             with suppress(Exception, CancelledError):
-                logger.exception("Error in @event.%s subscriber %s", family, method.__qualname__)
+                logger.exception("Error in @event.%s subscriber %s", family, _method_name(method))
 
     return _event_impl(guarded, specname=family)
 
