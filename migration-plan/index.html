@@ -1500,6 +1500,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="5. Backend contracts and process serialization">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#parallel-pr-1-submission-task-context-and-delivery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parallel PR 1 — submission, task context and delivery
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1510,6 +1527,45 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="6. Parallel APIs and task lifecycle">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#parallel-pr-2-bounded-composable-iterators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parallel PR 2 — bounded, composable iterators
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#parallel-pr-3-async-iteration-and-eager-helpers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parallel PR 3 — async iteration and eager helpers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#optional-backend-follow-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional backend follow-up
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -1616,19 +1672,49 @@
 <li>A failed discovery reports its duration and original error. Accessing one partition reads only that partition. A failed write reaches the caller with and without a session.</li>
 </ul>
 <h3 id="5-backend-contracts-and-process-serialization">5. Backend contracts and process serialization<a class="headerlink" href="#5-backend-contracts-and-process-serialization" title="Permanent link">&para;</a></h3>
+<h4 id="parallel-pr-1-submission-task-context-and-delivery">Parallel PR 1 — submission, task context and delivery<a class="headerlink" href="#parallel-pr-1-submission-task-context-and-delivery" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add a shared conformance suite for inline, threads, and processes. Replace synthetic module registration with serialization at the process boundary.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Carry submission metadata through every backend. Document start methods, nested execution, pool ownership, worker loss, and cancellation capabilities.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Keep <code>start</code>, <code>submit</code>, <code>stop</code> and standard futures. Add a typed <code>submit_task(fn, /, *args, **kwargs)</code> that forwards all function keywords. Apply task backend preferences only to explicit sync submissions. Direct calls stay eager.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Allocate an invocation ID at dispatch. Carry the session, parent, actual backend, item index within the stage, stable task name and display label across the worker boundary. Give nested calls fresh IDs.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Restore caller context before each sync or async generator yield and re-enter task context on resume and close.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Keep retries, cache lookup and execution hooks with the worker. Have the coordinator record submission, delivery and cancellation by invocation ID, even for ignored futures. Drive progress from these outcomes independently of the event queue. Consider a relay future only if coordinator approval must precede result availability.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add a shared inline, thread and process conformance suite. Serialize at the process boundary and remove synthetic module registration. Document pool ownership, start methods and cancellation guarantees. Resolve backend aliases before pool lookup. Default nested submissions to inline and reject unsafe re-entry into the same pool.</li>
 </ul>
-<p>Acceptance: spawn runs representative decorated and plain callables without changing their function identity. Unsupported values fail clearly. Nested calls do not hang a saturated pool, metadata identifies the actual execution backend and parent task, and worker failures leave sessions reusable. Cover Windows and macOS spawn and the supported Linux multiprocessing contexts.</p>
+<p><strong>Acceptance checks</strong></p>
+<ul>
+<li>Spawn runs decorated and plain functions without changing their identity. Test Windows and macOS spawn and supported Linux contexts. Unsupported inputs fail clearly. A nested call cannot deadlock a single-worker pool.</li>
+<li>Distinguish a cache hit, cancellation before execution, a task error, a result that fails serialization and a lost worker. Verify session recovery. A blocked coordinator observer or dropped notification leaves result delivery and counts intact.</li>
+<li>Logs between generator yields and after early exit carry the caller's context. Worker logs and hooks agree on the invocation and actual backend.</li>
+</ul>
 <h3 id="6-parallel-apis-and-task-lifecycle">6. Parallel APIs and task lifecycle<a class="headerlink" href="#6-parallel-apis-and-task-lifecycle" title="Permanent link">&para;</a></h3>
+<h4 id="parallel-pr-2-bounded-composable-iterators">Parallel PR 2 — bounded, composable iterators<a class="headerlink" href="#parallel-pr-2-bounded-composable-iterators" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add bounded ordered and unordered iteration, multi-input mapping, constant keyword arguments, and typed captured calls. Keep sync submission and event-loop concurrency explicit. A strict zip mismatch in a stream may be discovered after earlier calls have run.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Keep the existing list-returning <code>map_tasks</code> and <code>gather_tasks</code> behavior available, including input truncation. Remove the ignored async backend argument at the cutover. Apply task backend preferences only to explicit sync submission.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Separate stable task names and display labels. Define workflow configuration, nested session ownership, generator closing, and task terminal outcomes. Remove misleading timeout options until their replacement has a defined guarantee.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add <code>stream_tasks(fn, inputs)</code> as a lazy iterator with optional context management. Support multiple inputs and constant keywords. Keep typed call capture optional. Start work on first pull. Yield one result per invocation.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Drive directly linked stages from the final consumer. Return eligible output before refilling. Move ready values into available downstream slots. Use a separate completion queue to wake the caller when any stage finishes. Workers receive values and never pull upstream iterators.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Bound each stage with <code>max_in_flight</code>. Count queued, running and completed results until handoff. Default to input order per stage, offer completion order and document when errors surface. Specify single-consumer ownership and the limits of blocking Python sources.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Keep a bare <code>break</code> resumable. On exhaustion, failure, explicit close or context exit, close the owned chain, release buffered results and attempt to cancel queued work. Running jobs may finish. Leave borrowed session pools usable and close standalone resources.</li>
+</ul>
+<p><strong>Acceptance checks</strong></p>
+<ul>
+<li>Chain a four-slot thread reader into a two-slot process stage. At most six inputs are outstanding, including results held behind a slow first item. Pausing the consumer stops new reads.</li>
+<li>Hold the second read until the caller receives the first output. The first output must still arrive. Separately, run a chain of ordinary transforms on a shared single-worker pool. Closing one chain leaves another usable.</li>
+</ul>
+<h4 id="parallel-pr-3-async-iteration-and-eager-helpers">Parallel PR 3 — async iteration and eager helpers<a class="headerlink" href="#parallel-pr-3-async-iteration-and-eager-helpers" title="Permanent link">&para;</a></h4>
+<ul class="task-list">
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add <code>astream_tasks</code> with the same ordering and admission rules. Use <code>asyncio.create_task</code> within the window for coroutines. Offload blocking functions explicitly to threads or processes. Retain the underlying future when bridging to the loop so cancelling a wait does not imply a running job stopped.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Cancel and await owned children on <code>aclose()</code> or async context exit. At session exit, close remaining streams, join workers and completion callbacks, drain accepted events, then run final hooks.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Share bounded scheduling with <code>map_tasks</code> and <code>gather_tasks</code>. Preserve ordered lists, empty inputs, shortest-input truncation and per-call generator collection. Document that strict length checks can fail after work begins. Remove the ignored async backend argument at cutover.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Keep workflow settings separate from function arguments. Define nested session ownership and terminal outcomes. Remove misleading timeout options until guarantees are defined.</li>
+</ul>
+<p><strong>Acceptance checks</strong></p>
+<ul>
+<li>Cancelling a mixed async and process chain restores context, leaves no owned asyncio tasks running and accounts for work that finishes later. A slow event handler can delay shutdown without stalling result delivery.</li>
+<li>Exercise valid and invalid public calls with the supported type checkers. Keep workflow signatures intact. Teach ordered lists first, then streaming loops and independent submissions. Show <code>asyncio.TaskGroup</code> inside <code>async_session</code> for a few independent coroutines.</li>
+</ul>
+<h4 id="optional-backend-follow-up">Optional backend follow-up<a class="headerlink" href="#optional-backend-follow-up" title="Permanent link">&para;</a></h4>
+<ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Evaluate Loky in a separate PR if the conformance suite or workload measurements justify it.</li>
 </ul>
-<p>Acceptance: large or lazy inputs stay within the in-flight limit even behind a slow first result. Early close and failures cancel queued work and clean up owned resources. Async cancellation and generator finalization restore context. Workflow configuration leaves the wrapped function's signature intact. Public typing checks exercise valid and invalid calls.</p>
 <h3 id="7-cache-and-incremental-catalog-writes">7. Cache and incremental catalog writes<a class="headerlink" href="#7-cache-and-incremental-catalog-writes" title="Permanent link">&para;</a></h3>
 <p>Use separate PRs for these two workstreams.</p>
 <ul class="task-list">
