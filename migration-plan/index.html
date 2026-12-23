@@ -1472,6 +1472,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="4. Events, plugin placement, and worker logging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#catalog-hooks-pr-separate-lifecycle-events-from-logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Catalog hooks PR — separate lifecycle events from logging
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1583,10 +1600,21 @@
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Dispatch inline, thread, and process events on one coordinator thread. Define the event envelope, serialization, overflow handling, and graceful draining, including async shutdown. <a href="https://github.com/cswartzvi/daglite/pull/99">PR #99</a></li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Register plugin instances once. Let plugin authors supply task-side hooks, preserve registration names when rebuilding components in process workers, and report invalid components before running tasks. <a href="https://github.com/cswartzvi/daglite/pull/100">PR #100</a></li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Install standard log forwarding at process worker startup. Replay records through the coordinator's logging configuration. <a href="https://github.com/cswartzvi/daglite/pull/100">PR #100</a></li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add catalog lifecycle callbacks at actual I/O boundaries. Add runtime adapters without introducing catalog imports of tasks, sessions, or backends.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Consolidate standalone logging configuration and instrumentation.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Add task fields to standard Python log records across inline, thread, and process execution. Preserve explicit fields and forwarded metadata. Render bracketed task names literally in the bundled console. <a href="https://github.com/cswartzvi/daglite/pull/101">PR #101</a></li>
 </ul>
 <p>Acceptance: a slow handler, high message volume, an invalid payload, and a worker exit have defined outcomes. Graceful teardown waits for accepted handlers before final reporting. The same registration supplies task hooks across inline, thread, and process execution. A worker with a misconfigured component reports the plugin name before running its task. Standard and third-party logger records arrive with original metadata and exception text. Coordinator file handlers receive a single copy.</p>
+<h4 id="catalog-hooks-pr-separate-lifecycle-events-from-logging">Catalog hooks PR — separate lifecycle events from logging<a class="headerlink" href="#catalog-hooks-pr-separate-lifecycle-events-from-logging" title="Permanent link">&para;</a></h4>
+<ul class="task-list">
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Give each lifecycle transition one producer. Let logging, progress and metrics subscribe independently. Keep synchronous policy hooks at the execution site and route notifications through the existing coordinator.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add local <code>before_catalog_read</code>, <code>after_catalog_read</code> and <code>on_catalog_read_error</code> callbacks and their write equivalents. Identify the field, operation and partition where applicable. Report elapsed time on success or failure and preserve the original error.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Wrap the actual reader or writer. Start timing before partition discovery and report discovery separately from each lazy partition read. Reading an already loaded value emits no new read events.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Adapt callbacks to session events in the runtime. Keep the catalog usable on its own, without imports of tasks, sessions or backends.</li>
+</ul>
+<p><strong>Acceptance checks</strong></p>
+<ul>
+<li>With two logging subscribers, each receives one start and one completion for a successful task. A failing observer cannot cause a second computation or write.</li>
+<li>A failed discovery reports its duration and original error. Accessing one partition reads only that partition. A failed write reaches the caller with and without a session.</li>
+</ul>
 <h3 id="5-backend-contracts-and-process-serialization">5. Backend contracts and process serialization<a class="headerlink" href="#5-backend-contracts-and-process-serialization" title="Permanent link">&para;</a></h3>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Add a shared conformance suite for inline, threads, and processes. Replace synthetic module registration with serialization at the process boundary.</li>
@@ -1635,6 +1663,10 @@
 <tr>
 <td>Dataset path templates and task name templates</td>
 <td>Use catalog path templates for persistence and keep task display labels distinct from the stable task name.</td>
+</tr>
+<tr>
+<td><code>daglite.logging.get_logger()</code></td>
+<td>Use <code>logging.getLogger(__name__)</code>. Add <code>TaskContextFilter()</code> to application handlers that need task fields. Use the <code>daglite.tasks</code> logger for the bundled task output in the CLI.</td>
 </tr>
 <tr>
 <td>Ignored <code>gather_tasks(backend=...)</code>, <code>@task(timeout=...)</code>, and <code>max_timeout_workers</code></td>

@@ -1499,14 +1499,14 @@
     App["Application code"] --&gt; Runtime["Tasks, workflows, and sessions"]
     App --&gt; Parallel["Parallel API and backends"]
     App --&gt; Catalog["Catalog"]
-    App --&gt; Instrument["Logging and instrumentation"]
+    App --&gt; Logging["Python logging"]
     Runtime --&gt; Cache["Computational cache"]
     Runtime --&gt; Parallel
     Runtime --&gt; Hooks["Synchronous Pluggy hooks"]
     Runtime --&gt; Events["Events"]
     Parallel --&gt; Events
     Runtime --&gt; LoggingBridge["Worker logging integration"]
-    LoggingBridge --&gt; Instrument
+    LoggingBridge --&gt; Logging
     LoggingBridge --&gt; Events
     Catalog --&gt; Adapters["Validation and format adapters"]</code></pre>
 <table>
@@ -1538,8 +1538,8 @@
 <td>Events carry notifications. Synchronous Pluggy hooks run where a caller explicitly allows a plugin to affect behavior.</td>
 </tr>
 <tr>
-<td>Logging and instrumentation</td>
-<td>Configure standard Python logging and instrument calls outside Daglite. The runtime installs a separate bridge for process workers.</td>
+<td>Python logging</td>
+<td>Applications configure standard Python handlers. Daglite supplies task context, optional lifecycle logging, and process worker forwarding.</td>
 </tr>
 <tr>
 <td>Cache</td>
@@ -1561,7 +1561,7 @@
 <h2 id="events-hooks-and-logging">Events, hooks, and logging<a class="headerlink" href="#events-hooks-and-logging" title="Permanent link">&para;</a></h2>
 <p>Producers enqueue notifications for one coordinator consumer. Use typed envelopes with event and schema identity, session and task identity where available, worker identity, and timestamp. Payloads crossing a process boundary use an explicit, tested serialization contract. Document per-producer ordering, queue limits, and how serialization failures, overload, and worker loss are reported.</p>
 <p>On graceful shutdown, close submissions, stop or join producers as appropriate, and drain accepted events through completed handlers before final reporting. A flush is a barrier in the dispatch path. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.</p>
-<p>User and library code can use <code>logging.getLogger(__name__)</code>. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Standalone helpers such as <code>log_session</code>, <code>log_step</code>, and <code>log_call</code> work without an active Daglite session.</p>
+<p>User and library code can use <code>logging.getLogger(__name__)</code>. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Daglite’s bundled handlers use <code>TaskContextFilter</code> to fill missing task fields while preserving explicit values and forwarded metadata. Applications can attach the same filter to their own handlers.</p>
 <h2 id="computational-cache">Computational cache<a class="headerlink" href="#computational-cache" title="Permanent link">&para;</a></h2>
 <p>Start with a cache-specific interface and a filesystem store. Publish a value and its expiry metadata atomically, define concurrent-writer behavior, and report corrupt or incompatible entries as misses. Use versioned keys that distinguish input types and include qualified function identity. Expose explicit versions or input fingerprints for changes the cache cannot infer, such as external files and dependency versions.</p>
 <p>Worker reconstruction must preserve a custom store's behavior or fail clearly. Pickle-based stores are for trusted local cache locations. A cold cache is a supported upgrade path.</p>
