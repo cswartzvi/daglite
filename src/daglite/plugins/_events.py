@@ -1,22 +1,23 @@
-"""Event system for coordinator-side plugin handlers."""
+"""Transport typed lifecycle events and process logs to one session consumer."""
 
 from __future__ import annotations
 
 import logging
-import os
 import pickle
-import time
+from asyncio import CancelledError
+from collections.abc import Callable
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from queue import Empty
+from queue import Full
 from queue import Queue
 from threading import Event
 from threading import Lock
 from threading import Thread
 from threading import current_thread
-from threading import get_ident
-from typing import Any, Callable, Hashable, Protocol
+from typing import Any, Protocol
 from uuid import UUID
 from uuid import uuid4
 
@@ -26,8 +27,59 @@ from daglite.plugins._lifecycle import build_event_manager
 
 logger = logging.getLogger(__name__)
 
-
 EVENT_QUEUE_SIZE = 1024
+TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
+
+
+@dataclass(frozen=True, slots=True)
+class TaskPublisher:
+    """Bind a session ID to its local or process queue only when tasks have observers."""
+
+    session_id: UUID
+    send: Callable[[TaskEvent], None]
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkerLog:
+    """Sanitized record fields for private replay through Python logging."""
+
+    fields: dict[str, Any]
+
+
+def _report_drop(error: BaseException, *, worker: bool) -> None:
+    """Keep diagnostics out of the failing queue and out of the task outcome."""
+    extra = {TRANSPORT_DIAGNOSTIC: True} if worker else None
+    with suppress(Exception, CancelledError):
+        if isinstance(error, Full):
+            queue = "worker" if worker else "coordinator"
+            logger.warning("Dropping notification because the %s queue is full", queue, extra=extra)
+        else:
+            logger.exception("Could not enqueue notification", extra=extra)
+
+
+class _ProcessQueue(Protocol):
+    def put_nowait(self, payload: bytes, /) -> None: ...
+
+
+class WorkerTransport:
+    """Send lifecycle snapshots and ordinary log records over the same bounded IPC queue."""
+
+    def __init__(self, queue: _ProcessQueue) -> None:
+        self._queue = queue
+
+    def send_log(self, fields: dict[str, Any]) -> None:
+        """Forward a process log record to the coordinator's single log receiver."""
+        self._send(_WorkerLog(fields))
+
+    def send_event(self, event: TaskEvent | CatalogEvent) -> None:
+        """Forward a typed lifecycle snapshot to coordinator subscribers."""
+        self._send(event)
+
+    def _send(self, message: TaskEvent | CatalogEvent | _WorkerLog) -> None:
+        try:
+            self._queue.put_nowait(pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
+        except (Exception, CancelledError) as exc:
+            _report_drop(exc, worker=True)
 
 
 class _EventQueue(Protocol):
@@ -46,16 +98,16 @@ class EventProcessor:
 
     def __init__(
         self,
-        registry: EventRegistry,
         *,
+        log_receiver: Callable[[dict[str, Any]], None],
         plugins: Sequence[tuple[str, object]] = (),
         max_pending: int = EVENT_QUEUE_SIZE,
     ) -> None:
-        self._registry = registry
+        self._log_receiver = log_receiver
         self._observers = build_event_manager(plugins)
         # A process only needs the subscription flag. Observer instances stay here.
         self.has_task_observers = bool(self._observers.hook.task.get_hookimpls())
-        self._local: Queue[PluginEvent | TaskEvent | CatalogEvent] = Queue(maxsize=max_pending)
+        self._local: Queue[TaskEvent | CatalogEvent] = Queue(maxsize=max_pending)
         self._sources: dict[UUID, _EventSource] = {}
         self._lock = Lock()
         self._wake = Event()
@@ -72,13 +124,16 @@ class EventProcessor:
             self._thread = thread
             self._accepting = True
 
-    def dispatch(self, event: PluginEvent | TaskEvent | CatalogEvent) -> None:
+    def dispatch(self, event: TaskEvent | CatalogEvent) -> None:
         """Enqueue a notification from a producer in the coordinator process."""
-        with self._lock:
-            if not self._accepting:
-                raise RuntimeError("Event processor is closed")
-            self._local.put_nowait(event)
-            self._wake.set()
+        try:
+            with self._lock:
+                if not self._accepting:
+                    raise RuntimeError("Event processor is closed")
+                self._local.put_nowait(event)
+                self._wake.set()
+        except (Exception, CancelledError) as exc:
+            _report_drop(exc, worker=False)
 
     def add_source(self, queue: _EventQueue) -> UUID:
         """Attach an IPC queue from a running backend."""
@@ -164,17 +219,20 @@ class EventProcessor:
                 self._detach(source_id, source)
             return False
         except (EOFError, OSError):
-            logger.exception("Event transport closed before it drained")
+            with suppress(Exception, CancelledError):
+                logger.exception("Event transport closed before it drained")
             self._detach(source_id, source)
             return False
 
         if not isinstance(payload, bytes):
-            logger.warning("Ignoring an invalid plugin event envelope")
+            with suppress(Exception, CancelledError):
+                logger.warning("Ignoring an invalid plugin event envelope")
             return True
         try:
             event = pickle.loads(payload)
-        except Exception:
-            logger.exception("Could not decode a plugin event")
+        except (Exception, CancelledError):
+            with suppress(Exception, CancelledError):
+                logger.exception("Could not decode a plugin event")
         else:
             self._handle(event)
         return True
@@ -185,99 +243,16 @@ class EventProcessor:
             source.drained.set()
 
     def _handle(self, event: object) -> None:
-        if (
-            not isinstance(event, (PluginEvent, TaskEvent, CatalogEvent))
-            or event.schema_version != 1
-        ):
-            logger.warning("Ignoring an invalid plugin event envelope")
-            return
         try:
-            if isinstance(event, TaskEvent):
+            if isinstance(event, _WorkerLog):
+                self._log_receiver(event.fields)
+            elif isinstance(event, TaskEvent) and event.schema_version == 1:
                 self._observers.hook.task(event=event)
-            elif isinstance(event, CatalogEvent):
+            elif isinstance(event, CatalogEvent) and event.schema_version == 1:
                 self._observers.hook.catalog(event=event)
             else:
-                self._registry.dispatch(event.type, event.data)
-        except Exception:
-            logger.exception("Could not dispatch a plugin event")
-
-
-class EventRegistry:
-    """
-    Registry for coordinator-side event handlers.
-
-    Plugins register handlers for specific event types, which are called when events are dispatched.
-    """
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._handlers: dict[Hashable, list[Callable[[Hashable, dict[str, Any]], None]]] = {}
-
-    # NOTE: The methods should use `event_type` and `event_data` instead of `PluginEvent` to avoid
-    # requiring plugins, plugin developers, from knowing about the `PluginEvent` class.
-
-    def register(
-        self, event_type: Hashable, handler: Callable[[Hashable, dict[str, Any]], None]
-    ) -> None:
-        """
-        Registers a handler for event type.
-
-        Multiple handlers can be registered for the same event type and will be called in the order
-        they were registered.
-
-        Args:
-            event_type: Event type used to identify the event; must be hashable.
-            handler: Callable that takes event type and data dict as arguments.
-        """
-        with self._lock:
-            self._handlers.setdefault(event_type, []).append(handler)
-
-    def dispatch(self, event_type: Hashable, event_data: dict[str, Any]) -> None:
-        """
-        Dispatch event to all registered handlers.
-
-        Handlers are called synchronously. Errors are logged but don't prevent other handlers from
-        running.
-
-        Args:
-            event_type: Event type to dispatch; must be hashable.
-            event_data: Optional dict of event data to pass to handlers.
-        """
-        with self._lock:
-            handlers = tuple(self._handlers.get(event_type, ()))
-        for handler in handlers:
-            try:
-                handler(event_type, event_data or {})
-            except Exception as e:
-                logger.exception(f"Error in event handler for '{event_type}': {e}")
-
-
-@dataclass(frozen=True)
-class PluginEvent:
-    """
-    Represents an event sent from a worker to the coordinator.
-
-    This class is used to encapsulate events sent from workers to the coordinator, and should be
-    considered an **internal implementation detail**. Plugins should use the `EventRegistry` to
-    register handlers and dispatch events, rather than creating `PluginEvent` instances directly.
-
-    Attributes:
-        type: Event type identifier; must be hashable.
-        data: Arbitrary payload data.
-
-    Examples:
-        >>> event = PluginEvent(type="progress", data={"percent": 100})
-        >>> event.type
-        'progress'
-        >>> event.data["percent"]
-        100
-    """
-
-    type: Hashable
-    data: dict[str, Any] = field(default_factory=dict)
-    session_id: UUID | None = None
-    task_id: UUID | None = None
-    process_id: int = field(default_factory=os.getpid)
-    thread_id: int = field(default_factory=get_ident)
-    timestamp: float = field(default_factory=time.time)
-    schema_version: int = 1
+                logger.warning("Ignoring an invalid plugin event envelope")
+        except (Exception, CancelledError):
+            # A coordinator logging handler can fail during replay or diagnostics.
+            with suppress(Exception, CancelledError):
+                logger.exception("Could not dispatch a notification")

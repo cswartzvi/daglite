@@ -207,20 +207,31 @@ def test_named_task_hook_requires_a_process_component() -> None:
             serialize_plugin_manager(ctx.plugin_manager)
 
 
-def test_hook_rejects_unknown_spec_arguments_and_legacy_reporter() -> None:
+def test_hook_rejects_unknown_spec_arguments() -> None:
     class Typo:
         @hook.after_task
         def collect(self, reslut):
             pass
 
-        def old(self, reporter):
-            pass
-
     with pytest.raises(PluginValidationError, match="reslut"):
         with session(plugins=Typo()):
             pytest.fail("Invalid hook reached the session body")
-    with pytest.raises(TypeError, match="reporter"):
-        hook.before_task(Typo.old)
+
+
+def test_named_hook_explains_how_to_migrate_reporter_at_decoration() -> None:
+    class Legacy:
+        def required(self, reporter):
+            pass
+
+        def optional(self, reporter=None):
+            pass
+
+        def keyword_only(self, *, reporter):
+            pass
+
+    for method in (Legacy.required, Legacy.optional, Legacy.keyword_only):
+        with pytest.raises(TypeError, match=r"reporter.*@event.task"):
+            hook.before_task(method)
 
 
 def test_hook_requires_the_instance_parameter() -> None:

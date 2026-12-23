@@ -55,7 +55,7 @@ Daglite defines the lifecycle operations. Plugins use synchronous hooks to parti
 
 With subscribers A, B and C registered in that order, C still runs when B raises. A failing synchronous hook reaches the caller. Coordinator-only state stays out of process worker configuration.
 
-#### Plugin PR 2 — task events and lifecycle logging
+#### Plugin PR 2 — task events and lifecycle logging ([#106](https://github.com/cswartzvi/daglite/pull/106))
 
 - [x] **Independent fix before sign-off.** When `gather_tasks` fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.
 - [x] Give each execution transition one runtime producer. Publish immutable `TaskEvent` records for `started`, `retrying`, `retry_finished`, `completed`, `failed`, `cache_hit`, `cancelled` and `closed`. Keep per-item yields local. Track result delivery separately in parallel PR 1.
@@ -65,8 +65,8 @@ An independent subscriber sees one sequence with zero, one or two lifecycle logg
 
 #### Plugin PR 3 — retire arbitrary event publication
 
-- [ ] Connect the processor directly to the typed dispatcher and private log receiver. Remove `EventRegistry`, `register_event_handlers`, public topic publication, the hook `reporter` argument and the unused remote reporter.
-- [ ] Document the breaking changes, map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.
+- [x] Connect the processor directly to the typed dispatcher and private log receiver. Remove `EventRegistry`, `register_event_handlers`, public topic publication, the hook `reporter` argument and the unused remote reporter.
+- [x] Document the [breaking changes](plugins/migrating.md), map old hook names and logging topics to the new API, and diagnose obsolete plugin signatures at registration.
 
 Retest queue overflow, invalid messages, worker loss, log replay and draining accepted events before final reporting.
 

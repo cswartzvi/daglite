@@ -33,11 +33,11 @@ from typing_extensions import override
 
 from daglite._context import TaskContext
 from daglite._resolvers import resolve_cache_store
-from daglite._resolvers import resolve_event_reporter
 from daglite._resolvers import resolve_execution_backend
 from daglite._resolvers import resolve_hook
 from daglite._resolvers import resolve_map_index
 from daglite._resolvers import resolve_parent_id
+from daglite._resolvers import resolve_task_publisher
 from daglite._templates import parse_template
 from daglite._templates import resolve_template
 from daglite.cache.core import CACHE_MISS
@@ -45,10 +45,10 @@ from daglite.cache.core import CacheHashFn
 from daglite.cache.core import default_cache_hash
 from daglite.cache.store import CacheStore
 from daglite.exceptions import TaskError
+from daglite.plugins._events import TaskPublisher
 from daglite.plugins._lifecycle import FailureStage
 from daglite.plugins._lifecycle import TaskEvent
 from daglite.plugins._lifecycle import TaskPhase
-from daglite.plugins.reporters import EventReporter
 
 logger = logging.getLogger(__name__)
 
@@ -296,7 +296,7 @@ class _TaskExecution:
         task: The decorated task and its cache and retry settings.
         context: Task metadata, cache store and start time for this invocation.
         hook: Pluggy relay for synchronous hooks at the execution site.
-        reporter: Transport to the coordinator, if available.
+        publisher: Destination for task snapshots when the session has subscribers.
         stage: Source of a failure if an exception escapes (`cache`, `hook` or `body`).
         attempt: Zero for the initial call, then one for the first retry and so on.
         cache_key: Key computed during lookup and reused when storing a successful result.
@@ -305,7 +305,7 @@ class _TaskExecution:
     task: _BaseTask[Any, Any]
     context: TaskContext
     hook: HookRelay
-    reporter: EventReporter | None
+    publisher: TaskPublisher | None
     stage: FailureStage = "cache"
     attempt: int = 0
     cache_key: str | None = None
@@ -331,7 +331,7 @@ class _TaskExecution:
         """
         Queue a snapshot of one task transition for coordinator subscribers.
 
-        Skip event creation when there is no reporter or no task subscriber.
+        Skip event creation when there are no task subscribers.
         Delivery is best effort. The snapshot includes the resolved task name and
         execution location. It omits the input mapping, result, cache key and error text.
 
@@ -343,11 +343,11 @@ class _TaskExecution:
             error: Exception that triggered a retry or failure. The event records
                 its type name and, for `failed`, the stage where it occurred.
         """
-        if self.reporter is None or self.reporter.task_session_id is None:
+        if self.publisher is None:
             return
-        self.reporter.report_task(
+        self.publisher.send(
             TaskEvent(
-                session_id=self.reporter.task_session_id,
+                session_id=self.publisher.session_id,
                 task_id=self.metadata.id,
                 name=self.metadata.name,
                 backend=self.metadata.backend,
@@ -364,7 +364,7 @@ class _TaskExecution:
 
     def call_hook(self, hook: Callable[..., Any], **kwargs: Any) -> None:
         """
-        Run a synchronous hook with this invocation's metadata and reporter.
+        Run a synchronous hook with this invocation's metadata.
 
         Leave the stage set to `hook` if the callback raises so `fail()` can
         distinguish the hook error from a task body failure.
@@ -374,7 +374,7 @@ class _TaskExecution:
             **kwargs: Arguments specific to this hook, such as the result or yield index.
         """
         self.stage = "hook"
-        hook(metadata=self.metadata, reporter=self.reporter, **kwargs)
+        hook(metadata=self.metadata, **kwargs)
         self.stage = "body"
 
     def start(self) -> Any:
@@ -477,7 +477,6 @@ class _TaskExecution:
                 with self.context:
                     self.hook.on_node_error(
                         metadata=self.metadata,
-                        reporter=self.reporter,
                         error=error,
                         duration=duration,
                     )
@@ -616,7 +615,7 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             **kwargs: Keyword arguments passed to the task.
 
         Yields:
-            The execution with its metadata, hooks, reporter and cache store resolved.
+            The execution with its metadata, hooks, event destination and cache store resolved.
         """
         inputs = self._bind_args(args, kwargs)
         map_index = resolve_map_index()
@@ -632,8 +631,7 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             is_generator=self.is_generator,
         )
         context = TaskContext(metadata=metadata, timestamp=time.perf_counter())
-        reporter = resolve_event_reporter()
-        run = _TaskExecution(self, context, resolve_hook(), reporter)
+        run = _TaskExecution(self, context, resolve_hook(), resolve_task_publisher())
         try:
             context.cache_store = resolve_cache_store(self.cache, self.cache_store)
             yield run

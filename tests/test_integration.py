@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from pathlib import Path
-from typing import Any, Hashable
 
 import pytest
 
@@ -15,13 +14,13 @@ from daglite import map_tasks
 from daglite import session
 from daglite import task
 from daglite import workflow
-from daglite._resolvers import resolve_event_reporter
-from daglite._resolvers import resolve_map_index
 from daglite.cache.store import CacheStore
 from daglite.catalog import Catalog
 from daglite.catalog import CatalogSaveError
 from daglite.catalog import file_field
 from daglite.exceptions import TaskError
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
 
 from .examples.tasks import add
 from .examples.tasks import async_add
@@ -29,12 +28,9 @@ from .examples.tasks import async_double
 from .examples.tasks import double
 
 
-@task
-def report_mapped_value(x: int) -> int:
-    """Report the map index from inside a process worker."""
-    reporter = resolve_event_reporter()
-    assert reporter is not None
-    reporter.report("mapped_value", {"map_index": resolve_map_index(), "value": x})
+@task(name="value_{x}")
+def mapped_value(x: int) -> int:
+    """Include the input in the task name to correlate it with the worker's map index."""
     return x
 
 
@@ -427,17 +423,23 @@ class TestMapInSession:
 
     def test_process_backend_reports_map_indices(self) -> None:
         """The process backend forwards events with each call's map index."""
-        received: list[tuple[int, int]] = []
+        received: list[TaskEvent] = []
 
-        def collect(_event_type: Hashable, event: dict[str, Any]) -> None:
-            received.append((event["map_index"], event["value"]))
+        class Observer:
+            @event.task
+            def collect(self, event: TaskEvent) -> None:
+                if event.phase == "completed":
+                    received.append(event)
 
-        with session(backend="process") as ctx:
-            assert ctx.event_processor is not None
-            ctx.event_processor._registry.register("mapped_value", collect)
-            assert map_tasks(report_mapped_value, [1, 2, 3]) == [1, 2, 3]
+        with session(backend="process", plugins=Observer()):
+            assert map_tasks(mapped_value, [1, 2, 3]) == [1, 2, 3]
 
-        assert sorted(received) == [(0, 1), (1, 2), (2, 3)]
+        assert len(received) == 3
+        assert {(item.map_index, item.name) for item in received} == {
+            (0, "value_1[0]"),
+            (1, "value_2[1]"),
+            (2, "value_3[2]"),
+        }
 
 
 # region Error propagation

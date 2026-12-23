@@ -21,16 +21,15 @@ from daglite import task
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
-from daglite.logging._worker import ReporterHandler
-from daglite.logging._worker import register_worker_log_receiver
+from daglite.logging._worker import WorkerLogHandler
 from daglite.logging._worker import snapshot_worker_log_levels
-from daglite.logging.core import LOGGER_EVENT
+from daglite.logging._worker import worker_log_receiver
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
-from daglite.plugins.events import EventRegistry
-from daglite.plugins.reporters import ProcessEventReporter
+from daglite.plugins._events import TRANSPORT_DIAGNOSTIC
+from daglite.plugins._events import WorkerTransport
 from daglite.settings import DagliteSettings
 
 
@@ -78,20 +77,20 @@ class TestBuildTaskExtra:
         assert extra["daglite_task_key"] == "my_task"
 
 
-class TestReporterHandler:
+class TestWorkerLogHandler:
     @pytest.mark.parametrize(
-        ("failure", "message"),
+        ("failure", "level", "message"),
         [
-            (Full(), "Dropping event 'progress' because the worker queue is full"),
-            (OSError("queue closed"), "Error reporting event progress: queue closed"),
+            (Full(), logging.WARNING, "full"),
+            (OSError("queue closed"), logging.ERROR, "queue closed"),
         ],
     )
     def test_process_transport_diagnostics_stay_local(
-        self, monkeypatch: pytest.MonkeyPatch, failure: Exception, message: str
+        self, monkeypatch: pytest.MonkeyPatch, failure: Exception, level: int, message: str
     ) -> None:
         queue = Mock()
         queue.put_nowait.side_effect = [failure, None]
-        reporter = ProcessEventReporter(queue)
+        handler = WorkerLogHandler(WorkerTransport(queue).send_log)
         worker_logger = logging.getLogger("daglite")
         monkeypatch.setattr(worker_logger, "handlers", [])
         monkeypatch.setattr(worker_logger, "propagate", True)
@@ -99,62 +98,92 @@ class TestReporterHandler:
         monkeypatch.setattr(worker_logger, "disabled", False)
         fallback = Mock(spec=logging.Handler, level=logging.WARNING)
         monkeypatch.setattr(logging, "lastResort", fallback)
+        monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
 
-        monkeypatch.setattr(logging.getLogger(), "handlers", [ReporterHandler(reporter)])
-        reporter.report("progress", {})
+        handler.handle(logging.LogRecord("worker", logging.INFO, "worker.py", 1, "work", (), None))
 
         queue.put_nowait.assert_called_once()
         fallback.handle.assert_called_once()
-        assert fallback.handle.call_args.args[0].getMessage() == message
+        diagnostic = fallback.handle.call_args.args[0]
+        assert getattr(diagnostic, TRANSPORT_DIAGNOSTIC)
+        assert diagnostic.levelno == level
+        assert message in logging.Formatter().format(diagnostic)
 
-    def test_emit_basic_log(self) -> None:
-        mock_reporter = Mock()
-        handler = ReporterHandler(mock_reporter)
+    def test_diagnostic_fallback_cannot_reenter_a_worker_handler(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        send_log = Mock()
+        handler = WorkerLogHandler(send_log)
+        monkeypatch.setattr(logging, "lastResort", handler)
+        record = logging.LogRecord("worker", logging.WARNING, "t.py", 1, "queue full", (), None)
+        setattr(record, TRANSPORT_DIAGNOSTIC, True)
+        handler.handle(record)
+        send_log.assert_not_called()
 
-        base = logging.getLogger("test.emit")
-        record = base.makeRecord("test.emit", logging.INFO, "test.py", 42, "Test message", (), None)
+    def test_rendered_log_preserves_the_original_record(self) -> None:
+        send_log = Mock()
+        handler = WorkerLogHandler(send_log)
+        record = logging.LogRecord(
+            "test.emit", logging.INFO, "test.py", 42, "Test %s", ("message",), None
+        )
 
         handler.handle(record)
 
-        mock_reporter.report.assert_called_once()
-        call_args = mock_reporter.report.call_args
-        assert call_args[0][0] == LOGGER_EVENT
-        payload = call_args[0][1]
+        send_log.assert_called_once()
+        (payload,) = send_log.call_args.args
         assert payload["name"] == "test.emit"
         assert payload["levelno"] == logging.INFO
         assert payload["msg"] == "Test message"
+        assert payload["args"] == ()
+        assert record.msg == "Test %s" and record.args == ("message",)
 
-    def test_emit_skips_already_forwarded(self) -> None:
-        mock_reporter = Mock()
-        handler = ReporterHandler(mock_reporter)
+    def test_replayed_log_is_not_forwarded_again(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        send_log = Mock()
+        logger = logging.getLogger("test.replay")
+        monkeypatch.setattr(logger, "handlers", [WorkerLogHandler(send_log), caplog.handler])
+        monkeypatch.setattr(logger, "propagate", False)
+        record = logging.LogRecord(logger.name, logging.WARNING, "t.py", 1, "message", (), None)
 
-        base = logging.getLogger("test.skip")
-        record = base.makeRecord("test.skip", logging.INFO, "t.py", 1, "msg", (), None)
-        record._daglite_already_forwarded = True  # type: ignore[attr-defined]
+        receive = worker_log_receiver([])
+        receive(vars(record))
 
-        handler.handle(record)
-        assert not mock_reporter.report.called
+        assert caplog.messages == ["message"]
+        send_log.assert_not_called()
 
     def test_emit_skips_logging_from_inside_the_transport(self) -> None:
-        reporter = Mock()
-        handler = ReporterHandler(reporter)
+        send_log = Mock()
+        handler = WorkerLogHandler(send_log)
         record = logging.LogRecord(
             "test.transport", logging.INFO, "worker.py", 1, "message", (), None
         )
 
-        def report(*args) -> None:
-            if reporter.report.call_count == 1:
+        def send(fields) -> None:
+            if send_log.call_count == 1:
                 handler.handle(record)
 
-        reporter.report.side_effect = report
+        send_log.side_effect = send
         handler.handle(record)
-        reporter.report.assert_called_once()
+        send_log.assert_called_once()
+
+    def test_callback_failure_does_not_disable_later_logs(self) -> None:
+        send_log = Mock(side_effect=[OSError("unavailable"), None])
+        handler = WorkerLogHandler(send_log, minimum=logging.WARNING)
+        info = logging.LogRecord("worker", logging.INFO, "t.py", 1, "skip", (), None)
+        warning = logging.LogRecord("worker", logging.WARNING, "t.py", 2, "work", (), None)
+        with patch.object(handler, "handleError") as handle_error:
+            handler.handle(info)
+            handler.handle(warning)
+            handler.handle(warning)
+        handle_error.assert_called_once_with(warning)
+        assert send_log.call_count == 2
 
     def test_emit_with_exception(self) -> None:
         import sys
 
-        mock_reporter = Mock()
-        handler = ReporterHandler(mock_reporter)
+        send_log = Mock()
+        handler = WorkerLogHandler(send_log)
         base = logging.getLogger("test.exception")
 
         try:
@@ -164,9 +193,9 @@ class TestReporterHandler:
             record = base.makeRecord("test.exception", logging.ERROR, "t.py", 1, "Error", (), exc)
 
         handler.handle(record)
-        payload = mock_reporter.report.call_args[0][1]
+        (payload,) = send_log.call_args.args
         assert payload["exc_info"] is None
-        assert "ValueError" in payload["exc_text"]
+        assert "ValueError: Test error" in payload["exc_text"]
 
 
 class TestCentralizedLoggingPlugin:
@@ -174,29 +203,34 @@ class TestCentralizedLoggingPlugin:
         plugin = CentralizedLoggingPlugin()
         assert snapshot_worker_log_levels([plugin]).minimum == logging.WARNING
 
-    def test_custom_level(self) -> None:
-        plugin = CentralizedLoggingPlugin(level=logging.INFO)
-        assert snapshot_worker_log_levels([plugin]).minimum == logging.INFO
+    def test_worker_and_receiver_use_the_lowest_requested_level(self, caplog) -> None:
+        plugins = [
+            CentralizedLoggingPlugin(logging.WARNING),
+            CentralizedLoggingPlugin(logging.INFO),
+        ]
+        assert snapshot_worker_log_levels(plugins).minimum == logging.INFO
+        receive = worker_log_receiver(plugins)
+        record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
+        with caplog.at_level(logging.DEBUG):
+            receive(vars(record))
+        assert caplog.messages == ["info"]
 
     def test_filtered_by_level(self, caplog) -> None:
-        registry = EventRegistry()
-        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.WARNING)])
+        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.WARNING)])
         info = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            registry.dispatch(LOGGER_EVENT, vars(info))
+            receive(vars(info))
         assert "info" not in caplog.text
 
     def test_coordinator_logger_level_is_respected(self, caplog) -> None:
-        registry = EventRegistry()
-        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.DEBUG)])
+        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.DEBUG)])
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.WARNING, logger=record.name):
-            registry.dispatch(LOGGER_EVENT, vars(record))
+            receive(vars(record))
         assert caplog.records == []
 
     def test_restores_log_record_fields_and_exception_text(self, caplog) -> None:
-        registry = EventRegistry()
-        register_worker_log_receiver(registry, [CentralizedLoggingPlugin(level=logging.INFO)])
+        receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.INFO)])
         record = logging.LogRecord(
             "test.logger", logging.ERROR, "/worker/module.py", 123, "failed", (), None, "do_work"
         )
@@ -207,7 +241,7 @@ class TestCentralizedLoggingPlugin:
         record.levelname = "CUSTOM"
         payload = {**vars(record), "daglite_task_name": "test_task"}
         with caplog.at_level(logging.INFO):
-            registry.dispatch(LOGGER_EVENT, payload)
+            receive(payload)
         restored = caplog.records[-1]
         assert restored.getMessage() == "failed"
         assert restored.pathname == "/worker/module.py"
@@ -289,8 +323,7 @@ def test_lifecycle_logger_formats_task_events(
         name=logger.name, level=logging.DEBUG, config={"version": 1, "incremental": True}
     )
     with session(plugins=plugin) as ctx:
-        assert ctx.event_processor is not None
-        ctx.event_processor.dispatch(
+        ctx._event_processor.dispatch(
             TaskEvent(
                 session_id=ctx.session_id,
                 task_id=uuid4(),

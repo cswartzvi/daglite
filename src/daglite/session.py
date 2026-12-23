@@ -8,7 +8,7 @@ internally; notebooks and scripts can use it directly.
 
 Three tiers of usage::
 
-    # 1. Bare call — no context, inline defaults, no reporters
+    # 1. Bare call — no context, inline defaults, no lifecycle events
     result = add(x=1, y=2)
 
     # 2. session — managed context for notebooks / scripts
@@ -46,7 +46,7 @@ from pluggy import PluginManager
 
 from daglite._context import SessionContext
 from daglite.cache.store import CacheStore
-from daglite.plugins.events import EventProcessor
+from daglite.plugins._events import EventProcessor
 from daglite.settings import DagliteSettings
 
 if TYPE_CHECKING:
@@ -137,7 +137,7 @@ def _build_context(
     settings: DagliteSettings | None,
 ) -> SessionContext:
     """Assemble a session context from the provided arguments and global defaults."""
-    from daglite.plugins.reporters import DirectEventReporter
+    from daglite.plugins._events import TaskPublisher
     from daglite.settings import get_global_settings
 
     timestamp = time.perf_counter()
@@ -147,22 +147,22 @@ def _build_context(
 
     plugin_manager, event_processor = _setup_plugins(plugins)
     session_id = uuid4()
-    event_reporter = DirectEventReporter(
-        callback=event_processor.dispatch,
-        session_id=session_id,
-        task_events=event_processor.has_task_observers,
+    publisher = (
+        TaskPublisher(session_id, event_processor.dispatch)
+        if event_processor.has_task_observers
+        else None
     )
 
     cache_store = _resolve_cache_store(cache_store, settings)
 
     context = SessionContext(
         plugin_manager=plugin_manager,
-        event_reporter=event_reporter,
+        _task_publisher=publisher,
         session_id=session_id,
         backend=backend,
         cache_store=cache_store,
         settings=settings,
-        event_processor=event_processor,
+        _event_processor=event_processor,
         timestamp=timestamp,
     )
 
@@ -171,17 +171,13 @@ def _build_context(
 
 def _setup_plugins(plugins: object | None) -> tuple[PluginManager, EventProcessor]:
     """Share the resolved session registrations with the coordinator's event processor."""
-    from daglite.logging._worker import register_worker_log_receiver
-    from daglite.plugins.events import EventProcessor
-    from daglite.plugins.events import EventRegistry
+    from daglite.logging._worker import worker_log_receiver
     from daglite.plugins.manager import build_plugin_manager
 
-    registry = EventRegistry()
-    plugin_manager = build_plugin_manager(plugins, registry)
+    plugin_manager = build_plugin_manager(plugins)
     registered = plugin_manager.list_name_plugin()
-    register_worker_log_receiver(registry, (plugin for _, plugin in registered))
-    event_processor = EventProcessor(registry, plugins=registered)
-    return plugin_manager, event_processor
+    receive_log = worker_log_receiver(plugin for _, plugin in registered)
+    return plugin_manager, EventProcessor(plugins=registered, log_receiver=receive_log)
 
 
 def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> CacheStore | None:
@@ -216,8 +212,7 @@ def _active_backend_manager(ctx: SessionContext) -> Generator[BackendManager, No
 @contextmanager
 def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
     """Pair the session hooks with event processing active at startup."""
-    if ctx.event_processor is not None:  # pragma: no branch
-        ctx.event_processor.start()
+    ctx._event_processor.start()
     started_at = time.perf_counter()
     ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
     body_failed = False
@@ -239,8 +234,7 @@ def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
 def _stop_processors(ctx: SessionContext, mgr: BackendManager) -> None:
     """Stop backends before the event processor that receives their events."""
     with ExitStack() as cleanup:
-        if ctx.event_processor is not None:  # pragma: no branch
-            cleanup.callback(_stop_resource, "event processor", ctx.event_processor.stop)
+        cleanup.callback(_stop_resource, "event processor", ctx._event_processor.stop)
         cleanup.callback(_stop_resource, "backend manager", mgr.close)
 
 

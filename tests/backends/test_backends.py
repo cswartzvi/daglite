@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+import queue
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from os import _exit
-from queue import Queue
+from os import getpid
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from daglite._resolvers import resolve_event_reporter
 from daglite._resolvers import resolve_map_index
 from daglite.backends.manager import BackendManager
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
 from daglite.session import session
 from daglite.settings import DagliteSettings
+from tests.examples.tasks import double
 
 
 @pytest.fixture(params=["inline", "thread", "process"])
@@ -38,10 +41,8 @@ def _boom(x: int) -> int:
     raise ValueError("kaboom")
 
 
-def _report_and_exit() -> None:
-    reporter = resolve_event_reporter()
-    assert reporter is not None
-    reporter.report("before-exit", {"value": 1})
+def _run_task_and_exit() -> None:
+    double(1)
     _exit(1)
 
 
@@ -92,8 +93,8 @@ class TestProcessSubmission:
             def __exit__(self, *args) -> None:
                 closed.append(True)
 
-            def Queue(self, *, maxsize: int) -> Queue[object]:
-                return Queue(maxsize=maxsize)
+            def Queue(self, *, maxsize: int) -> queue.Queue[object]:
+                return queue.Queue(maxsize=maxsize)
 
         def fail_to_start_pool(**_kwargs: Any) -> None:
             raise ValueError("cannot start worker pool")
@@ -105,23 +106,26 @@ class TestProcessSubmission:
 
         with session() as ctx:
             mgr = BackendManager.get_active()
-            assert ctx.event_processor is not None
             with pytest.raises(ValueError, match="cannot start worker pool"):
                 mgr.get("process")
 
             assert closed == [True]
-            assert not ctx.event_processor._sources
+            assert not ctx._event_processor._sources
 
     def test_worker_exit_preserves_an_accepted_notification(self) -> None:
-        received: list[int] = []
-        with session() as ctx:
-            assert ctx.event_processor is not None
-            ctx.event_processor._registry.register(
-                "before-exit", lambda _, data: received.append(data["value"])
-            )
+        received: list[TaskEvent] = []
+
+        class Observer:
+            @event.task
+            def collect(self, event: TaskEvent) -> None:
+                received.append(event)
+
+        with session(plugins=Observer(), settings=DagliteSettings(max_parallel_processes=1)):
             backend = BackendManager.get_active().get("process")
-            result = backend.submit(_report_and_exit, ())
+            result = backend.submit(_run_task_and_exit, ())
             with pytest.raises(BrokenProcessPool):
                 result.result(timeout=15)
 
-        assert received == [1]
+        assert [item.phase for item in received] == ["started", "completed"]
+        assert received[0].task_id == received[1].task_id
+        assert all(item.name == "double" and item.process_id != getpid() for item in received)

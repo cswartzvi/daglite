@@ -27,6 +27,7 @@ nav = [
   {"Plugins" = [
     {"Built-in" = "plugins/built-in.md"},
     {"Creating Plugins" = "plugins/creating.md"},
+    {"Migrating Plugins" = "plugins/migrating.md"},
   ]},
   {"Examples" = [
     {"Overview" = "examples/index.md"},
