@@ -136,6 +136,9 @@ class SubmitContext(BaseContext):
     map_index: int | None = None
     """Index of the current map iteration, or `None` if not inside a map."""
 
+    backend: str | None = None
+    """Backend executing the submission, including an explicit map override."""
+
 
 @dataclass
 class BackendContext(SerializableContext):

@@ -53,6 +53,8 @@ class EventProcessor:
     ) -> None:
         self._registry = registry
         self._observers = build_event_manager(plugins)
+        # A process only needs the subscription flag. Observer instances stay here.
+        self.has_task_observers = bool(self._observers.hook.task.get_hookimpls())
         self._local: Queue[PluginEvent | TaskEvent | CatalogEvent] = Queue(maxsize=max_pending)
         self._sources: dict[UUID, _EventSource] = {}
         self._lock = Lock()

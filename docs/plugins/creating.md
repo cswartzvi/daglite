@@ -43,7 +43,7 @@ Write ordinary synchronous instance methods, even for async tasks. Include only 
 | `@hook.after_session_end` | `session_id, duration` | After accepted notifications drain |
 | `@hook.before_task` | `metadata` | Once before execution on a cache miss or uncached call |
 | `@hook.after_task` | `metadata, result, duration` | After success or normal generator exhaustion, which supplies `result=None` |
-| `@hook.on_task_error` | `metadata, error, duration` | On terminal execution failure |
+| `@hook.on_task_error` | `metadata, error, duration` | When the task body fails and has no retries left |
 | `@hook.before_retry` | `metadata, attempt, error` | Before a retry, starting at attempt 1 |
 | `@hook.after_retry` | `metadata, attempt, succeeded` | After a retry attempt |
 | `@hook.on_cache_hit` | `metadata, key, value` | Before returning a cached value, skipping execution hooks |
@@ -59,25 +59,52 @@ For process execution, the component class must be importable and implement `to_
 
 ## Observe lifecycle events
 
-The typed event API is being introduced in stages. This release provides registration and dispatch. Automatic task and catalog publication will follow separately. Existing log records and custom topics still use their current handlers.
+Use `@event.task` to follow task execution from the coordinator. For example, a plugin can collect task outcomes without installing a logger or sending its state to workers.
 
-```python
-from daglite.plugins import CatalogEvent, TaskEvent, event
+```pycon
+>>> from daglite import map_tasks, session, task
+>>> from daglite.plugins import TaskEvent, event
+>>> class Activity:
+...     def __init__(self):
+...         self.transitions = []
+...
+...     @event.task
+...     def record(self, event: TaskEvent) -> None:
+...         self.transitions.append((event.name, event.phase))
+...
+>>> @task
+... def double(x):
+...     return 2 * x
+...
+>>> activity = Activity()
+>>> with session(plugins=activity):
+...     values = map_tasks(double, [3], backend="thread")
+>>> activity.transitions
+[('double[0]', 'started'), ('double[0]', 'completed')]
 
-
-class Activity:
-    @event.task
-    def record_task(self, event: TaskEvent) -> None:
-        print(event.name, event.phase)
-
-    @event.catalog
-    def record_io(self, event: CatalogEvent) -> None:
-        print(event.field, event.action, event.phase)
 ```
 
-Use one synchronous method with signature `(self, event)` per event family on a plugin. Daglite rejects duplicate subscriptions during session setup. Each subscriber receives a frozen snapshot with the session identity, timestamp, originating process and thread. The catalog type is available without the catalog extra.
+Each invocation has its own `task_id`, shared across retries. The frozen record includes the session ID, resolved task name, execution backend, timestamp, originating process and thread, and the parent ID and map index when available. Durations are in seconds. Task events omit input dictionaries, results, cache keys, exception objects and exception messages. Keep sensitive values out of task name templates because the resolved name is visible to subscribers.
+
+| Execution path | Phases in publication order |
+| --- | --- |
+| Success or generator exhaustion | `started` → `completed` |
+| Cache hit | `cache_hit` only |
+| Body failure without retries | `started` → `failed` |
+| Success on the first retry | `started` → `retrying` → `retry_finished` → `completed` |
+| Failure after one retry | `started` → `retrying` → `retry_finished` → `failed` |
+| Cancellation during execution | `started` → `cancelled` |
+| Explicit early generator close after the first pull | `started` → `closed` |
+
+Retries count from `attempt=1`. Inspect `succeeded` on `retry_finished`. A `failed` event identifies the exception class in `error_type` and the `failure_stage` as `body`, `hook` or `cache`. A cache lookup can fail before `started`. A cache write or completion hook can fail after the body returns. Only body failures trigger retries. If the error hook also raises, `TaskError` keeps the original body error as its cause.
+
+Generators begin on the first pull. Each yield calls the local `@hook.on_task_yield` without sending a notification. Breaking out of a loop can leave an iterator suspended. Use `close()` or `aclose()` for deterministic early cleanup.
+
+Use one synchronous method with signature `(self, event)` per event family on a plugin. Daglite rejects duplicate subscriptions at session setup. The second family, `@event.catalog`, accepts a `CatalogEvent`. Automatic catalog publication is planned separately.
 
 Daglite uses a separate Pluggy namespace to call subscribers in plugin registration order on the session's coordinator thread. If a subscriber raises, Daglite logs the error and continues to the next subscriber. An observer can share state with its own `@hook.after_session_end` method. An observer-only plugin needs no worker component.
+
+Read the collected events after the session exits. A task can return before its subscribers finish. A worker can also complete a computation and fail to serialize its result. Use the task call or future to determine whether the caller received the result. If `gather_tasks` fails or is cancelled, it cancels and awaits its unfinished children before propagating the original error.
 
 ## Existing event handlers
 

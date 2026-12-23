@@ -65,18 +65,25 @@ def resolve_map_index() -> int | None:
     return submit_ctx.map_index
 
 
+def resolve_execution_backend() -> str:
+    """Report actual placement. Session settings select a pool only at submission."""
+    return _resolve_from_chain(
+        "backend", SubmitContext.get(), BackendContext.get(), default="inline"
+    )
+
+
 def resolve_backend() -> str:
     """
     Resolve the active backend name.
 
-    Resolution order: ``BackendContext`` → ``SessionContext`` → session settings →
-    global settings.
+    Resolution order: submission → backend → session → session settings → global settings.
     """
     from daglite.settings import get_global_settings
 
     session_ctx = SessionContext.get()
     return _resolve_from_chain(
         "backend",
+        SubmitContext.get(),
         BackendContext.get(),
         session_ctx,
         session_ctx.settings if session_ctx else None,

@@ -6,7 +6,7 @@ import logging
 import os
 from pathlib import Path
 from queue import Full
-from typing import TYPE_CHECKING
+from typing import Any
 from unittest.mock import Mock
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,21 +21,17 @@ from daglite import task
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
-from daglite.logging._hooks import TaskLifecycleHooks
 from daglite.logging._worker import ReporterHandler
 from daglite.logging._worker import register_worker_log_receiver
 from daglite.logging._worker import snapshot_worker_log_levels
 from daglite.logging.core import LOGGER_EVENT
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
 from daglite.plugins.events import EventRegistry
 from daglite.plugins.reporters import ProcessEventReporter
 from daglite.settings import DagliteSettings
-
-if TYPE_CHECKING:
-    from daglite.tasks import TaskMetadata
-else:
-    TaskMetadata = object
 
 
 @pytest.fixture(autouse=True)
@@ -245,57 +241,71 @@ class TestLifecycleInit:
         assert base.handlers == lifecycle.handlers
 
 
-class TestLifecycleDirectHookPaths:
-    """Direct task hook paths when no reporter is available."""
-
-    @pytest.fixture()
-    def plugin(self) -> TaskLifecycleHooks:
-        return LifecycleLoggingPlugin().create_worker_plugin()
-
-    @pytest.fixture()
-    def metadata(self) -> "TaskMetadata":
-        from daglite.tasks import TaskMetadata
-
-        return TaskMetadata(id=uuid4(), name="test_task", backend="inline")
-
-    def test_before_node_execute_direct(self, plugin, metadata) -> None:
-        plugin.before_node_execute(metadata=metadata, reporter=None)
-
-    def test_after_node_execute_direct(self, plugin, metadata) -> None:
-        plugin.after_node_execute(metadata=metadata, result=42, duration=0.01, reporter=None)
-
-    def test_on_node_error_direct(self, plugin, metadata) -> None:
-        plugin.on_node_error(
-            metadata=metadata, error=ValueError("boom"), duration=0.01, reporter=None
+@pytest.mark.parametrize(
+    ("transition", "level", "message"),
+    [
+        (
+            {"phase": "retrying", "attempt": 1, "error_type": "ValueError"},
+            logging.WARNING,
+            "Retrying after failure (attempt 1): ValueError",
+        ),
+        (
+            {"phase": "retry_finished", "attempt": 1, "succeeded": False},
+            logging.DEBUG,
+            "Retry attempt 1 failed",
+        ),
+        (
+            {"phase": "retry_finished", "attempt": 2, "succeeded": True},
+            logging.INFO,
+            "Retry succeeded on attempt 2",
+        ),
+        (
+            {
+                "phase": "failed",
+                "duration": 0.01,
+                "error_type": "OSError",
+                "failure_stage": "cache",
+            },
+            logging.ERROR,
+            "Failed after 10 ms (cache): OSError",
+        ),
+        ({"phase": "failed", "error_type": "LookupError"}, logging.ERROR, "Failed: LookupError"),
+        ({"phase": "cache_hit"}, logging.INFO, "Using cached result"),
+        ({"phase": "closed", "duration": 1.5}, logging.INFO, "Closed early after 1.50 s"),
+        ({"phase": "cancelled", "duration": 0.02}, logging.INFO, "Cancelled after 20 ms"),
+    ],
+)
+def test_lifecycle_logger_formats_task_events(
+    transition: dict[str, Any],
+    level: int,
+    message: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("daglite.test.lifecycle")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    plugin = LifecycleLoggingPlugin(
+        name=logger.name, level=logging.DEBUG, config={"version": 1, "incremental": True}
+    )
+    with session(plugins=plugin) as ctx:
+        assert ctx.event_processor is not None
+        ctx.event_processor.dispatch(
+            TaskEvent(
+                session_id=ctx.session_id,
+                task_id=uuid4(),
+                name="load",
+                backend="inline",
+                **transition,
+            )
         )
 
-    def test_before_node_retry_direct(self, plugin, metadata) -> None:
-        plugin.before_node_retry(
-            metadata=metadata, attempt=1, error=ValueError("retry"), reporter=None
-        )
-
-    def test_after_node_retry_succeeded_direct(self, plugin, metadata) -> None:
-        plugin.after_node_retry(metadata=metadata, attempt=2, succeeded=True, reporter=None)
-
-    def test_after_node_retry_failed_direct(self, plugin, metadata) -> None:
-        plugin.after_node_retry(metadata=metadata, attempt=1, succeeded=False, reporter=None)
-
-
-class TestLifecycleEventHandlers:
-    """Coordinator-side event handlers for ``LifecycleLoggingPlugin``."""
-
-    def test_handle_node_retry_result_failed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        plugin = LifecycleLoggingPlugin()
-        registry = EventRegistry()
-        plugin.register_event_handlers(registry)
-        registry.dispatch(
-            "daglite-logging-node-retry-result",
-            {"node_id": uuid4(), "node_key": "flaky_task", "attempt": 2, "succeeded": False},
-        )
-        assert "Retry attempt 2 failed" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    records = [r for r in caplog.records if r.name == logger.name]
+    assert len(records) == 3
+    assert records[0].getMessage() == f"Starting session {ctx.session_id}"
+    assert records[1].levelno == level
+    assert records[1].getMessage() == f"Task 'load' - {message}"
+    assert records[2].getMessage().startswith(f"Session {ctx.session_id} completed in ")
 
 
 def test_bundled_handlers_all_supply_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -331,6 +341,54 @@ def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: 
 def _log_path(path: str) -> str:
     logging.getLogger("example.load").warning("file loaded")
     return path
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+@pytest.mark.parametrize("logger_count", [0, 1, 2])
+def test_task_events_are_independent_of_lifecycle_loggers(
+    backend: str,
+    logger_count: int,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[TaskEvent] = []
+
+    class Observer:
+        @event.task
+        def record(self, event: TaskEvent) -> None:
+            seen.append(event)
+
+    names = [f"daglite.test.lifecycle{i}" for i in range(logger_count)]
+    loggers = [
+        LifecycleLoggingPlugin(name=name, config={"version": 1, "incremental": True})
+        for name in names
+    ]
+    for name in ["example.load", *names]:
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "handlers", [caplog.handler])
+        monkeypatch.setattr(logger, "propagate", False)
+
+    settings = DagliteSettings(max_backend_threads=1, max_parallel_processes=1, cache_store=None)
+    with session(backend=backend, plugins=[*loggers, Observer()], settings=settings):
+        assert map_tasks(_log_path, ["red"]) == ["red"]
+
+    assert [e.phase for e in seen] == ["started", "completed"]
+    assert seen[0].task_id == seen[1].task_id
+    assert [r.getMessage() for r in caplog.records if r.name == "example.load"] == ["file loaded"]
+    for name in names:
+        records = [r for r in caplog.records if r.name == name and vars(r).get("daglite_task_id")]
+        start, finish = records
+        assert start.getMessage() == f"Task 'load[red][0]' - Starting task using {backend} backend"
+        assert finish.getMessage().startswith(
+            "Task 'load[red][0]' - Completed task successfully in "
+        )
+        for record in records:
+            assert vars(record)["daglite_task_id"] == str(seen[0].task_id)
+            assert (
+                vars(record)["daglite_task_name"]
+                == vars(record)["daglite_task_key"]
+                == seen[0].name
+            )
 
 
 @pytest.mark.parametrize("backend", ["inline", "thread", "process"])
