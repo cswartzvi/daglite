@@ -967,6 +967,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#lifecycle-logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lifecycle logging
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Lifecycle logging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#migrating-logging-topics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating logging topics
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1499,6 +1527,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#lifecycle-logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lifecycle logging
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Lifecycle logging">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#migrating-logging-topics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating logging topics
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1521,7 +1577,46 @@
 <h2 id="worker-logging">Worker logging<a class="headerlink" href="#worker-logging" title="Permanent link">&para;</a></h2>
 <p>Use Python's standard <code>logging.getLogger(__name__)</code> in your code. Process workers started in a Daglite session forward log records to the coordinator using the event queue. Configure logger levels, formatters, and file handlers on the coordinator. Workers copy the logger levels when the process pool starts so filtered records stay off the queue. The coordinator applies its logging configuration when it receives a record. Forwarded records retain the original logger name, level, source location, process and thread information, and exception text. Custom record fields must be pickle-serializable.</p>
 <p><code>CentralizedLoggingPlugin(level=...)</code> sets a minimum level for worker logs. If multiple logging plugins specify a level, the lowest wins. The coordinator replays each record once. Worker forwarding also works with the application's existing Python logging setup.</p>
-<p><code>LifecycleLoggingPlugin</code> adds session and task lifecycle messages. By default it sends <code>daglite.lifecycle</code> and <code>daglite.tasks</code> to the Rich console and <code>run.log</code>. The root logger sends warnings and above to the console. Pass a <code>config=</code> dictionary to use Python’s <code>dictConfig</code> with your own handlers. Add <a href="../../api-reference/logging/#task-fields"><code>TaskContextFilter</code></a> to handlers that need task fields.</p>
+<h2 id="lifecycle-logging">Lifecycle logging<a class="headerlink" href="#lifecycle-logging" title="Permanent link">&para;</a></h2>
+<p><code>LifecycleLoggingPlugin</code> logs session boundaries through synchronous hooks and receives <a href="../creating/#observe-lifecycle-events">task events</a> on the coordinator. Each instance receives one copy of each delivered transition. Adding a second logger leaves the number of events seen by other subscribers unchanged. The logger needs no worker component.</p>
+<p>By default it sends <code>daglite.lifecycle</code> and <code>daglite.tasks</code> to the Rich console and <code>run.log</code>. The root logger sends warnings and above to the console. Pass a <code>config=</code> dictionary to use Python’s <code>dictConfig</code> with your own handlers. Add <a href="../../api-reference/logging/#task-fields"><code>TaskContextFilter</code></a> to handlers that need task fields.</p>
+<h3 id="migrating-logging-topics">Migrating logging topics<a class="headerlink" href="#migrating-logging-topics" title="Permanent link">&para;</a></h3>
+<p>Replace handlers for the six former topics with a single <code>@event.task</code> method. Select messages using <code>event.phase</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Former topic</th>
+<th>Phase</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>daglite-logging-node-start</code></td>
+<td><code>started</code></td>
+</tr>
+<tr>
+<td><code>daglite-logging-node-complete</code></td>
+<td><code>completed</code></td>
+</tr>
+<tr>
+<td><code>daglite-logging-node-fail</code></td>
+<td><code>failed</code></td>
+</tr>
+<tr>
+<td><code>daglite-logging-node-retry</code></td>
+<td><code>retrying</code></td>
+</tr>
+<tr>
+<td><code>daglite-logging-node-retry-result</code></td>
+<td><code>retry_finished</code></td>
+</tr>
+<tr>
+<td><code>daglite-logging-node-cache-hit</code></td>
+<td><code>cache_hit</code></td>
+</tr>
+</tbody>
+</table>
+<p>The logger also reports <code>cancelled</code> and <code>closed</code>. Lifecycle messages use the exception type and failure stage and omit raw error text and cache keys. Ordinary Python log records still carry their original messages and exception information.</p>
 
 
 

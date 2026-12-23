@@ -1487,10 +1487,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#plugin-pr-1-decorators-and-dispatch" class="md-nav__link">
+  <a href="#plugin-pr-1-decorators-and-dispatch-105" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Plugin PR 1 — decorators and dispatch
+        Plugin PR 1 — decorators and dispatch (#105)
       
     </span>
   </a>
@@ -1719,18 +1719,18 @@
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Schedule the plugin changes before the parallel work in sections 5 and 6. Keep the existing queue, process transport and shutdown behavior as the baseline.</li>
 </ul>
 <p>Daglite defines the lifecycle operations. Plugins use synchronous hooks to participate at the call site and typed events to observe them on the coordinator. Both use Pluggy. Keep the two event families fixed and leave application-specific hooks to applications.</p>
-<h4 id="plugin-pr-1-decorators-and-dispatch">Plugin PR 1 — decorators and dispatch<a class="headerlink" href="#plugin-pr-1-decorators-and-dispatch" title="Permanent link">&para;</a></h4>
+<h4 id="plugin-pr-1-decorators-and-dispatch-105">Plugin PR 1 — decorators and dispatch (<a href="https://github.com/cswartzvi/daglite/pull/105">#105</a>)<a class="headerlink" href="#plugin-pr-1-decorators-and-dispatch-105" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Expose <code>hook</code> and <code>event</code> from <code>daglite.plugins</code>. Build separate Pluggy namespaces from the same named plugin registrations. Preserve <code>@hook_impl</code> and the current event registry during migration.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Map the session hooks to <code>before_session_start</code> and <code>after_session_end</code>. Map the task hooks to <code>before_task</code>, <code>after_task</code>, <code>on_task_error</code>, <code>before_retry</code>, <code>after_retry</code>, <code>on_cache_hit</code> and <code>on_task_yield</code>. Preserve argument subsets, worker reconstruction and hook tracing.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Route <code>@event.task</code> and <code>@event.catalog</code> on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Expose <code>hook</code> and <code>event</code> from <code>daglite.plugins</code>. Build separate Pluggy namespaces from the same named plugin registrations. Preserve <code>@hook_impl</code> and the current event registry during migration.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Map the session hooks to <code>before_session_start</code> and <code>after_session_end</code>. Map the task hooks to <code>before_task</code>, <code>after_task</code>, <code>on_task_error</code>, <code>before_retry</code>, <code>after_retry</code>, <code>on_cache_hit</code> and <code>on_task_yield</code>. Preserve argument subsets, worker reconstruction and hook tracing.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Route <code>@event.task</code> and <code>@event.catalog</code> on the coordinator thread. Validate synchronous signatures and reject duplicate subscriptions to one family on a plugin. Test dispatch with injected records before adding runtime producers.</li>
 </ul>
 <p>With subscribers A, B and C registered in that order, C still runs when B raises. A failing synchronous hook reaches the caller. Coordinator-only state stays out of process worker configuration.</p>
 <h4 id="plugin-pr-2-task-events-and-lifecycle-logging">Plugin PR 2 — task events and lifecycle logging<a class="headerlink" href="#plugin-pr-2-task-events-and-lifecycle-logging" title="Permanent link">&para;</a></h4>
 <ul class="task-list">
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> <strong>Independent fix before sign-off.</strong> When <code>gather_tasks</code> fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Give each execution transition one runtime producer. Publish immutable <code>TaskEvent</code> records for <code>started</code>, <code>retrying</code>, <code>retry_finished</code>, <code>completed</code>, <code>failed</code>, <code>cache_hit</code>, <code>cancelled</code> and <code>closed</code>. Keep per-item yields local. Track result delivery separately in parallel PR 1.</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Make lifecycle logging a subscriber. Remove its worker component and six logging-specific topics. Keep session hooks and the single receiver for ordinary process logs.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> <strong>Independent fix before sign-off.</strong> When <code>gather_tasks</code> fails or is cancelled, cancel and await its remaining children before session shutdown. Preserve the original error. Test that sibling cleanup finishes before the final session hook.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Give each execution transition one runtime producer. Publish immutable <code>TaskEvent</code> records for <code>started</code>, <code>retrying</code>, <code>retry_finished</code>, <code>completed</code>, <code>failed</code>, <code>cache_hit</code>, <code>cancelled</code> and <code>closed</code>. Keep per-item yields local. Track result delivery separately in parallel PR 1.</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Make lifecycle logging a subscriber. Remove its worker component and six logging-specific topics. Keep session hooks and the single receiver for ordinary process logs.</li>
 </ul>
 <p>An independent subscriber sees one sequence with zero, one or two lifecycle loggers. Check cache hits, retry ordering, errors, cancellation and early generator close across sync and async execution. Observer failures never repeat a computation.</p>
 <h4 id="plugin-pr-3-retire-arbitrary-event-publication">Plugin PR 3 — retire arbitrary event publication<a class="headerlink" href="#plugin-pr-3-retire-arbitrary-event-publication" title="Permanent link">&para;</a></h4>
