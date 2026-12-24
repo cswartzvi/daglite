@@ -3,7 +3,7 @@
 import logging
 from uuid import UUID
 
-from daglite._resolvers import resolve_task_metadata
+from daglite._context import TaskContext
 
 TASK_EXTRA_ID = "daglite_task_id"  # LogRecord extra field for task ID
 TASK_EXTRA_NAME = "daglite_task_name"  # LogRecord extra field for task name
@@ -27,11 +27,11 @@ class TaskContextFilter(logging.Filter):
 
 
 def _task_log_extra() -> dict[str, str]:
-    meta = resolve_task_metadata()
-    if meta is None:
+    context = TaskContext.get()
+    if context is None:
         return {TASK_EXTRA_ID: "", TASK_EXTRA_NAME: "", TASK_EXTRA_KEY: ""}
 
-    return build_task_extra(meta.id, meta.name)
+    return build_task_extra(context.metadata.id, context.metadata.name)
 
 
 def build_task_extra(task_id: UUID, task_name: str) -> dict[str, str]:

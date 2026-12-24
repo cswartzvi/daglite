@@ -39,7 +39,7 @@ class BaseContext:
 
     @classmethod
     def get(cls) -> Self | None:
-        """Returns the active context, or `None` if outside a session."""
+        """Return the active instance of this context class, or `None` if none is active."""
         return cls.__var__.get()
 
     def __enter__(self) -> Self:
@@ -60,8 +60,7 @@ class SerializableContext(BaseContext):
 
     def to_dict(self) -> dict[str, Any]:
         """Returns a dictionary representation of the context."""
-        # NOTE: The base implementation serializes all public fields. Subclasses can override this
-        # to add extra fields or remove fields.
+        # NOTE: Subclasses can override this to add extra fields or remove fields.
         data = {}
         for field_ in fields(self):
             field_name = field_.name
@@ -74,70 +73,71 @@ class SerializableContext(BaseContext):
     @classmethod
     def from_dict(cls, data: dict[str, Any], **kwargs: Any) -> Self:
         """Creates/restores the context from a dictionary representation."""
-        # NOTE: The base implementation deserializes all provided fields. Subclasses can override
-        # this to handle extra fields.
+        # NOTE: Subclasses can override this to handle extra fields.
         combined_data = {**data, **kwargs}
         return cls(**combined_data)
 
 
 @dataclass
 class SessionContext(BaseContext):
-    """Execution context for a session."""
+    """
+    Execution context for a session.
+
+    Attributes:
+        plugin_manager: Pluggy plugin manager for the session.
+        _transport: Coordinator consumer owned by this session.
+        _task_publisher: Local task event destination when this session has subscribers.
+        session_id: Unique identifier for this session.
+        backend: Default backend for submissions, or `None` when inheriting from settings.
+        cache_store: Default cache store to use for tasks, or `None` when inheriting from settings.
+        settings: Settings snapshot for the session.
+        timestamp: Unix timestamp when the context was created.
+    """
 
     __var__ = ContextVar("session_context", default=None)
 
     plugin_manager: PluginManager
-    """Pluggy plugin manager for the session."""
-
     _transport: Transport = field(repr=False)
-    """Coordinator consumer owned by this session."""
-
     _task_publisher: TaskPublisher | None = field(repr=False)
-    """Local task event destination when this session has subscribers."""
-
     session_id: UUID = field(default_factory=uuid4)
-    """Unique identifier for this session."""
-
     backend: str | None = None
-    """Default backend to use for task execution, or `None` when inheriting from settings."""
-
     cache_store: CacheStore | None = None
-    """Default cache store to use for tasks, or `None` when inheriting from settings."""
-
     settings: DagliteSettings = field(default_factory=lambda: DagliteSettings())
-    """Settings snapshot for the session."""
-
     timestamp: float = field(default_factory=time.time)
-    """Unix timestamp when the context was created."""
 
 
 @dataclass
 class TaskContext(BaseContext):
-    """Execution context for a task."""
+    """
+    Execution context for a task.
+
+    Attributes:
+        metadata: Metadata for the current task.
+        cache_store: A cache store override for this task, or `None` to inherit from the session.
+        timestamp: Unix timestamp when the context was created.
+    """
 
     __var__ = ContextVar("task_context", default=None)
 
     metadata: TaskMetadata
-    """Metadata for the current task."""
-
     cache_store: CacheStore | None = None
-    """A cache store override for this task, or `None` to inherit from the session."""
-
     timestamp: float = field(default_factory=time.time)
-    """Unix timestamp when the context was created."""
 
 
 @dataclass
 class SubmitContext(BaseContext):
-    """Per-submission dynamic execution context (e.g. map index)."""
+    """
+    Per-submission dynamic execution context (e.g. map index).
+
+    Attributes:
+        map_index: Index of the current map iteration, or `None` if not inside a map.
+        backend: Backend executing the submission, including an explicit map override.
+    """
 
     __var__ = ContextVar("submit_dynamic_context", default=None)
 
     map_index: int | None = None
-    """Index of the current map iteration, or `None` if not inside a map."""
-
     backend: str | None = None
-    """Backend executing the submission, including an explicit map override."""
 
 
 @dataclass
@@ -145,24 +145,24 @@ class BackendContext(SerializableContext):
     """
     Execution context for coordinating task submission to a backend.
 
-    Note: This context is used to pass information to worker processes when a task is submitted to
-    a backend. It contains both session-level and task-level information, so that the worker can
-    reconstruct the necessary infrastructure to execute the task.
+    This context is used to pass information to worker processes when a task is submitted to
+    a backend. It contains both session-level and task-level information, so that the worker
+    can reconstruct the necessary infrastructure to execute the task.
+
+    Attributes:
+        backend: Name of the active backend.
+        plugin_manager: Pluggy plugin manager for the session, or `None` outside a session.
+        _task_publisher: Process workers supply their own destination instead of serializing
+            the coordinator.
+        cache_store: A cache store override for this task, or `None` to inherit from the session.
     """
 
     __var__ = ContextVar("submit_context", default=None)
 
     backend: str | None = None
-    """Name of the active backend."""
-
     plugin_manager: PluginManager | None = None
-    """Pluggy plugin manager for the session, or `None` outside a session."""
-
     _task_publisher: TaskPublisher | None = field(default=None, repr=False)
-    """Process workers supply their own destination instead of serializing the coordinator."""
-
     cache_store: CacheStore | None = None
-    """A cache store override for this task, or `None` to inherit from the session."""
 
     @classmethod
     def from_session(cls, backend: str | None = None) -> Self:

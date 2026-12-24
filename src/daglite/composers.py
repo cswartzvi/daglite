@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from typing import Any, TypeVar, overload
 
 from daglite._context import SubmitContext
-from daglite._resolvers import resolve_task_metadata
+from daglite._context import TaskContext
 
 R = TypeVar("R")
 
@@ -63,7 +63,7 @@ def map_tasks(
     callable_task = _make_backend_callable(task, "map_tasks")
 
     # Avoid over-saturation: nested maps default to inline when no explicit backend is given.
-    if backend is None and resolve_task_metadata():
+    if backend is None and TaskContext.get() is not None:
         backend = "inline"
 
     items = list(zip(*iterables))
@@ -236,7 +236,12 @@ def _make_backend_callable(func: Callable[..., Any], func_name: str) -> Callable
 
 
 async def _async_indexed_call(task: Callable[..., Any], index: int, args: tuple[Any, ...]) -> Any:
-    """Gather assigns a new index but runs on the enclosing submission's backend."""
+    """
+    Run a gathered item with its own map index and the enclosing submission's backend.
+
+    Preserve an unset submission backend so task metadata can inherit the worker's
+    backend or fall back to inline execution.
+    """
     outer = SubmitContext.get()
     with SubmitContext(map_index=index, backend=outer.backend if outer is not None else None):
         if getattr(task, "is_generator", False):

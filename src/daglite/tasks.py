@@ -29,15 +29,13 @@ from uuid import UUID
 from uuid import uuid4
 
 from pluggy import HookRelay
+from pluggy import PluginManager
 from typing_extensions import override
 
+from daglite._context import BackendContext
+from daglite._context import SessionContext
+from daglite._context import SubmitContext
 from daglite._context import TaskContext
-from daglite._resolvers import resolve_cache_store
-from daglite._resolvers import resolve_execution_backend
-from daglite._resolvers import resolve_hook
-from daglite._resolvers import resolve_map_index
-from daglite._resolvers import resolve_parent_id
-from daglite._resolvers import resolve_task_publisher
 from daglite._templates import parse_template
 from daglite._templates import resolve_template
 from daglite.cache.core import CACHE_MISS
@@ -116,7 +114,7 @@ def task(
     backend: str | None = None,
     retries: int = 0,
     timeout: float | None = None,
-    cache: bool = False,
+    cache: bool | CacheStore | str = False,
     cache_store: CacheStore | str | None = None,
     cache_ttl: int | None = None,
     cache_hash: CacheHashFn | None = None,
@@ -131,7 +129,7 @@ def task(  # noqa: D417
     backend: str | None = None,
     retries: int = 0,
     timeout: float | None = None,
-    cache: bool = False,
+    cache: bool | CacheStore | str = False,
     cache_store: CacheStore | str | None = None,
     cache_ttl: int | None = None,
     cache_hash: CacheHashFn | None = None,
@@ -161,9 +159,11 @@ def task(  # noqa: D417
 
         cache: Indicates whether the task participates in caching. Possible values include
             * `False` (default) — no caching.
-            * `True` — use the session's cache store (if any).
+            * `True` — use `cache_store` or inherit the active cache store.
             * `str` — path to a file based cache store for this task.
             * `CacheStore` instance — use the provided store for this task.
+
+        cache_store: Store or path to use when `cache=True`.
 
         cache_ttl: Cache time-to-live (TTL) in seconds. This parameter ignored if cache is `False`
             or a store with its own TTL is provided.
@@ -520,7 +520,7 @@ class _BaseTask(abc.ABC, Generic[P, R]):
     timeout: float | None = field(default=None, kw_only=True)
     """Max execution time in seconds."""
 
-    cache: bool = field(default=False, kw_only=True)
+    cache: bool | CacheStore | str = field(default=False, kw_only=True)
     """Indicates how the task participates in caching."""
 
     cache_store: CacheStore | str | None = field(default=None, kw_only=True)
@@ -618,22 +618,34 @@ class _BaseTask(abc.ABC, Generic[P, R]):
             The execution with its metadata, hooks, event destination and cache store resolved.
         """
         inputs = self._bind_args(args, kwargs)
-        map_index = resolve_map_index()
+        parent = TaskContext.get()
+        submission = SubmitContext.get()
+        backend = BackendContext.get()
+        session = SessionContext.get()
+
+        map_index = submission.map_index if submission is not None else None
         metadata = TaskMetadata(
             id=uuid4(),
             name=self._resolve_name(inputs, map_index=map_index),
-            backend=resolve_execution_backend(),
+            backend=_resolve_execution_backend(submission, backend),
             description=self.description,
             inputs=inputs,
-            parent_id=resolve_parent_id(),
+            parent_id=parent.metadata.id if parent is not None else None,
             map_index=map_index,
             is_async=self.is_async,
             is_generator=self.is_generator,
         )
         context = TaskContext(metadata=metadata, timestamp=time.perf_counter())
-        run = _TaskExecution(self, context, resolve_hook(), resolve_task_publisher())
+        run = _TaskExecution(
+            task=self,
+            context=context,
+            hook=_resolve_plugin_manager(backend, session).hook,
+            publisher=_resolve_task_publisher(backend, session),
+        )
         try:
-            context.cache_store = resolve_cache_store(self.cache, self.cache_store)
+            context.cache_store = _resolve_cache_store(
+                self.cache, self.cache_store, backend, session
+            )
             yield run
         except CancelledError:
             run.publish("cancelled", duration=run.elapsed())
@@ -801,3 +813,79 @@ class AsyncTaskStream(_BaseTask[P, R]):
                     await stream.aclose()
             with run.context:
                 run.complete(None)
+
+
+# region Task execution context
+
+
+def _resolve_execution_backend(
+    submission: SubmitContext | None, backend: BackendContext | None
+) -> str:
+    """
+    Return the backend running this task, defaulting to `"inline"`.
+
+    A submission can override the worker's backend. Session settings select a pool
+    at submission time, so a direct call can still run inline.
+    """
+    for context in (submission, backend):
+        if context is not None and context.backend is not None:
+            return context.backend
+    return "inline"
+
+
+def _resolve_plugin_manager(
+    backend: BackendContext | None, session: SessionContext | None
+) -> PluginManager:
+    """Use the worker's task hooks, the session's task hooks, or an empty manager."""
+    from daglite.plugins.manager import create_null_plugin_manager
+    from daglite.plugins.manager import task_plugin_manager
+
+    for context in (backend, session):
+        if context is not None and context.plugin_manager is not None:
+            return task_plugin_manager(context.plugin_manager)
+    return create_null_plugin_manager()
+
+
+def _resolve_task_publisher(
+    backend: BackendContext | None, session: SessionContext | None
+) -> TaskPublisher | None:
+    """
+    Return the task event publisher for the active backend or session.
+
+    An active backend owns event delivery even when its publisher is `None`.
+    """
+    context = backend if backend is not None else session
+    return context._task_publisher if context is not None else None
+
+
+def _resolve_cache_store(
+    cache: bool | CacheStore | str | None,
+    cache_store: CacheStore | str | None,
+    backend: BackendContext | None,
+    session: SessionContext | None,
+) -> CacheStore | None:
+    """
+    Return the task's cache store, or `None` if caching is disabled or no store is set.
+
+    A store or path passed as `cache` takes precedence over `cache_store`. With
+    `cache=True`, an explicit store overrides the backend, session, session settings
+    and global settings, in that order.
+    """
+    from daglite.settings import get_global_settings
+
+    store: CacheStore | str | None
+    if isinstance(cache, (CacheStore, str)):
+        store = cache
+    elif not cache:
+        return None
+    elif isinstance(cache_store, (CacheStore, str)):
+        store = cache_store
+    else:
+        settings = session.settings if session is not None else None
+        store = None
+        for source in (backend, session, settings, get_global_settings()):
+            if source is not None and source.cache_store is not None:
+                store = source.cache_store
+                break
+
+    return CacheStore(store) if isinstance(store, str) else store

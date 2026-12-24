@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
+from threading import get_ident
 
 import pytest
 
@@ -393,15 +395,14 @@ class TestMapInSession:
         """When backend is omitted, ``map_tasks`` uses the session default backend."""
 
         @task
-        def backend_name(x: int) -> str:
-            from daglite._resolvers import resolve_backend
-
-            return resolve_backend()
+        def worker_location(x: int) -> tuple[int, int]:
+            return os.getpid(), get_ident()
 
         with session(backend="thread"):
-            results = map_tasks(backend_name, [1, 2, 3])
+            [(process_id, thread_id)] = map_tasks(worker_location, [1])
 
-        assert results == ["thread", "thread", "thread"]
+        assert process_id == os.getpid()
+        assert thread_id != get_ident()
 
     def test_override_backend(self) -> None:
         """Explicit ``backend`` on ``map_tasks`` overrides the session."""
