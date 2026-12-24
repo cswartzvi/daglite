@@ -117,9 +117,9 @@ def _subscriber(
     def guarded(self: _Plugin, event: _Event) -> None:
         try:
             method(self, event)
-        except (Exception, CancelledError):
-            # An application logging handler can itself raise.
-            with suppress(Exception, CancelledError):
+        except (Exception, CancelledError, SystemExit):
+            # A subscriber or its diagnostic handler can exit the consumer thread.
+            with suppress(Exception, CancelledError, SystemExit):
                 logger.exception("Error in @event.%s subscriber %s", family, _method_name(method))
 
     return _event_impl(guarded, specname=family)

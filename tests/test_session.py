@@ -12,13 +12,13 @@ from threading import Event
 import pytest
 
 from daglite._context import SessionContext
+from daglite._transport import Transport
 from daglite.backends.manager import BackendManager
 from daglite.cache.store import CacheStore
 from daglite.exceptions import BackendError
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
 from daglite.plugins import hook
-from daglite.plugins._events import EventProcessor
 from daglite.session import async_session
 from daglite.session import session
 from daglite.settings import DagliteSettings
@@ -113,9 +113,9 @@ class TestSessionLifecycle:
                 with session(plugins=plugin):
                     assert fail_at == "shutdown"
 
-            event_processor = plugin.context._event_processor
+            transport = plugin.context._transport
             try:
-                assert event_processor._thread is None
+                assert transport._thread is None
                 assert not plugin.backend._started
                 assert SessionContext.get() is outer
                 assert BackendManager.get_active() is outer_manager
@@ -123,36 +123,36 @@ class TestSessionLifecycle:
                     plugin.manager.get("thread")
             finally:
                 plugin.manager.stop()
-                event_processor.stop()
+                transport.stop()
 
-    def test_partial_processor_startup_releases_resources(
+    def test_partial_transport_startup_releases_resources(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         contexts: list[SessionContext] = []
 
-        start = EventProcessor.start
+        start = Transport.start
 
-        def fail_start(processor: EventProcessor) -> None:
+        def fail_start(transport: Transport) -> None:
             ctx = SessionContext.get()
             assert ctx is not None
             contexts.append(ctx)
-            start(processor)
-            raise RuntimeError("event processor startup failed")
+            start(transport)
+            raise RuntimeError("transport startup failed")
 
         with session() as outer:
             outer_manager = BackendManager.get_active()
-            monkeypatch.setattr(EventProcessor, "start", fail_start)
-            with pytest.raises(RuntimeError, match="event processor startup failed"):
+            monkeypatch.setattr(Transport, "start", fail_start)
+            with pytest.raises(RuntimeError, match="transport startup failed"):
                 with session():
                     pytest.fail("Session entered after failed startup")
 
-            event_processor = contexts[0]._event_processor
+            transport = contexts[0]._transport
             try:
-                assert event_processor._thread is None
+                assert transport._thread is None
                 assert SessionContext.get() is outer
                 assert BackendManager.get_active() is outer_manager
             finally:
-                event_processor.stop()
+                transport.stop()
 
     def test_shutdown_hook_does_not_mask_body_failure(
         self, caplog: pytest.LogCaptureFixture
@@ -166,7 +166,7 @@ class TestSessionLifecycle:
                     raise ValueError("workflow failed")
             finally:
                 plugin.manager.stop()
-                plugin.context._event_processor.stop()
+                plugin.context._transport.stop()
 
         logger = logging.getLogger("daglite.session")
         logger.addHandler(caplog.handler)
@@ -181,10 +181,10 @@ class TestSessionLifecycle:
 class TestSessionAttributes:
     """SessionContext fields are populated correctly."""
 
-    def test_event_processor_started(self) -> None:
+    def test_transport_started(self) -> None:
         with session() as ctx:
-            assert ctx._event_processor._thread is not None
-            assert ctx._event_processor._thread.is_alive()
+            assert ctx._transport._thread is not None
+            assert ctx._transport._thread.is_alive()
 
     def test_plugin_manager_created(self) -> None:
         with session() as ctx:
@@ -361,7 +361,7 @@ class TestNestedSessions:
             assert outer.backend == "inline"
 
 
-@pytest.mark.parametrize("resource", ["backend manager", "event processor"])
+@pytest.mark.parametrize("resource", ["backend manager", "transport"])
 def test_shutdown_failure_preserves_session_error(
     resource: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -371,7 +371,7 @@ def test_shutdown_failure_preserves_session_error(
             target, method = (
                 (BackendManager.get_active(), "close")
                 if resource == "backend manager"
-                else (ctx._event_processor, "stop")
+                else (ctx._transport, "stop")
             )
             stop = getattr(target, method)
 

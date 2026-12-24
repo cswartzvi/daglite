@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import queue
+import logging
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from os import _exit
 from os import getpid
+from queue import Queue
+from threading import Event
 from types import SimpleNamespace
-from typing import Any
+from unittest.mock import MagicMock
+from unittest.mock import Mock
 
 import pytest
 
@@ -43,6 +46,7 @@ def _boom(x: int) -> int:
 
 def _run_task_and_exit() -> None:
     double(1)
+    logging.getLogger("test.abrupt").warning("before worker exit")
     _exit(1)
 
 
@@ -81,38 +85,61 @@ class TestProcessSubmission:
                     backend.submit(_boom, (1,), map_index=9).result(timeout=10)
                 assert worker.submit(resolve_map_index).result(timeout=10) is None
 
-    def test_failed_process_start_releases_registered_event_queue(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("fail_at", ["executor", "attach"])
+    def test_failed_process_start_releases_resources_without_waiting_for_callbacks(
+        self, monkeypatch: pytest.MonkeyPatch, fail_at: str
     ) -> None:
-        closed: list[bool] = []
+        entered, release, resumed = Event(), Event(), Event()
 
-        class TrackedManager:
-            def __enter__(self):
-                return self
+        class Observer:
+            @event.task
+            def pause(self, event: TaskEvent) -> None:
+                if event.phase == "started":
+                    entered.set()
+                    release.wait(timeout=5)
+                    resumed.set()
 
-            def __exit__(self, *args) -> None:
-                closed.append(True)
+        queue_manager = MagicMock()
+        queue_manager.__enter__.return_value = queue_manager
+        queue_manager.Queue.return_value = Queue()
+        context = SimpleNamespace(Manager=lambda: queue_manager, RawValue=Mock())
+        executor = Mock()
+        monkeypatch.setattr("multiprocessing.get_context", lambda method: context)
+        monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", executor)
 
-            def Queue(self, *, maxsize: int) -> queue.Queue[object]:
-                return queue.Queue(maxsize=maxsize)
+        with session(plugins=Observer()) as ctx:
+            attach = Mock(wraps=ctx._transport.add_source)
+            monkeypatch.setattr(ctx._transport, "add_source", attach)
+            failure = ValueError(f"failed at {fail_at}")
+            if fail_at == "executor":
+                executor.side_effect = failure
+            else:
+                attach.side_effect = failure
 
-        def fail_to_start_pool(**_kwargs: Any) -> None:
-            raise ValueError("cannot start worker pool")
+            # Startup holds the manager lock. A callback may need that same lock to finish.
+            try:
+                double(1)
+                assert entered.wait(timeout=5)
+                with pytest.raises(ValueError) as exc:
+                    BackendManager.get_active().get("process")
+                assert exc.value is failure
+                assert not resumed.is_set()
+            finally:
+                release.set()
 
-        monkeypatch.setattr(
-            "multiprocessing.get_context", lambda method: SimpleNamespace(Manager=TrackedManager)
-        )
-        monkeypatch.setattr("daglite.backends.local.ProcessPoolExecutor", fail_to_start_pool)
+            assert not ctx._transport._sources
+            queue_manager.Queue.assert_called_once()
+            queue_manager.__exit__.assert_called_once()
+            executor.assert_called_once()
+            if fail_at == "executor":
+                attach.assert_not_called()
+            else:
+                attach.assert_called_once()
+                executor.return_value.shutdown.assert_called_once()
 
-        with session() as ctx:
-            mgr = BackendManager.get_active()
-            with pytest.raises(ValueError, match="cannot start worker pool"):
-                mgr.get("process")
-
-            assert closed == [True]
-            assert not ctx._event_processor._sources
-
-    def test_worker_exit_preserves_an_accepted_notification(self) -> None:
+    def test_worker_exit_preserves_accepted_events_and_logs(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         received: list[TaskEvent] = []
 
         class Observer:
@@ -126,6 +153,7 @@ class TestProcessSubmission:
             with pytest.raises(BrokenProcessPool):
                 result.result(timeout=15)
 
+        assert caplog.messages.count("before worker exit") == 1
         assert [item.phase for item in received] == ["started", "completed"]
         assert received[0].task_id == received[1].task_id
         assert all(item.name == "double" and item.process_id != getpid() for item in received)

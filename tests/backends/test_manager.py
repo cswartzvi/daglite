@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from queue import Queue
 from threading import Event
 
 import pytest
@@ -16,8 +17,11 @@ from daglite.backends.local import InlineBackend
 from daglite.backends.local import ThreadBackend
 from daglite.backends.manager import BackendManager
 from daglite.exceptions import BackendError
+from daglite.plugins import TaskEvent
+from daglite.plugins import event
 from daglite.session import session
 from daglite.settings import DagliteSettings
+from tests.examples.tasks import double
 
 
 class _StubBackend(Backend):
@@ -159,6 +163,42 @@ class TestBackendManager:
         assert isinstance(mgr.get("inline"), InlineBackend)
         mgr.stop()
 
+    @pytest.mark.parametrize("close", [False, True], ids=["stop", "close"])
+    def test_transport_callback_cannot_shut_down_its_manager(self, close: bool) -> None:
+        outcomes: Queue[RuntimeError | None] = Queue()
+
+        class Observer:
+            @event.task
+            def try_shutdown(self, event: TaskEvent) -> None:
+                if event.phase == "completed":
+                    try:
+                        shutdown()
+                    except RuntimeError as exc:
+                        outcomes.put(exc)
+                    else:
+                        outcomes.put(None)
+
+        def check_rejected() -> None:
+            double(1)
+            error = outcomes.get(timeout=5)
+            assert error is not None and "own transport consumer" in str(error)
+
+        class DrainingBackend(_StubBackend):
+            def _stop(self) -> None:
+                # Simulate waiting for a final callback, with a timeout if it waits for us.
+                check_rejected()
+
+        with session(plugins=Observer()):
+            mgr = BackendManager.get_active()
+            shutdown = mgr.close if close else mgr.stop
+            backend = mgr.get("inline")
+            check_rejected()
+            assert mgr.get("inline") is backend
+
+            mgr.register("draining", DrainingBackend)
+            mgr.get("draining")
+            mgr.stop()
+
     def test_session_waits_for_concurrent_backend_shutdown(self) -> None:
         ready: Future[tuple[BackendManager, SessionContext]] = Future()
         leaving_session = Event()
@@ -190,14 +230,14 @@ class TestBackendManager:
                 assert leaving_session.wait(timeout=5)
                 with pytest.raises(FutureTimeout):
                     running.result(timeout=0.25)
-                assert ctx._event_processor._thread is not None
-                assert ctx._event_processor._thread.is_alive()
+                assert ctx._transport._thread is not None
+                assert ctx._transport._thread.is_alive()
             finally:
                 exit_session.set()
                 finish_shutdown.set()
             stopping.result(timeout=5)
             running.result(timeout=5)
-            assert ctx._event_processor._thread is None
+            assert ctx._transport._thread is None
 
     def test_activate_deactivate(self) -> None:
         with session() as ctx:

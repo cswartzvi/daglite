@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+from ctypes import c_bool
 from pathlib import Path
-from queue import Full
 from typing import Any
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -18,9 +18,12 @@ from rich.logging import RichHandler
 from daglite import map_tasks
 from daglite import session
 from daglite import task
+from daglite._transport import TRANSPORT_DIAGNOSTIC
+from daglite._transport import WorkerSender
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
+from daglite.logging._worker import WorkerLog
 from daglite.logging._worker import WorkerLogHandler
 from daglite.logging._worker import snapshot_worker_log_levels
 from daglite.logging._worker import worker_log_receiver
@@ -28,8 +31,6 @@ from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
-from daglite.plugins._events import TRANSPORT_DIAGNOSTIC
-from daglite.plugins._events import WorkerTransport
 from daglite.settings import DagliteSettings
 
 
@@ -78,19 +79,12 @@ class TestBuildTaskExtra:
 
 
 class TestWorkerLogHandler:
-    @pytest.mark.parametrize(
-        ("failure", "level", "message"),
-        [
-            (Full(), logging.WARNING, "full"),
-            (OSError("queue closed"), logging.ERROR, "queue closed"),
-        ],
-    )
     def test_process_transport_diagnostics_stay_local(
-        self, monkeypatch: pytest.MonkeyPatch, failure: Exception, level: int, message: str
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         queue = Mock()
-        queue.put_nowait.side_effect = [failure, None]
-        handler = WorkerLogHandler(WorkerTransport(queue).send_log)
+        queue.put_nowait.side_effect = OSError("queue closed")
+        handler = WorkerLogHandler(WorkerSender(queue, c_bool()).send)
         worker_logger = logging.getLogger("daglite")
         monkeypatch.setattr(worker_logger, "handlers", [])
         monkeypatch.setattr(worker_logger, "propagate", True)
@@ -106,8 +100,8 @@ class TestWorkerLogHandler:
         fallback.handle.assert_called_once()
         diagnostic = fallback.handle.call_args.args[0]
         assert getattr(diagnostic, TRANSPORT_DIAGNOSTIC)
-        assert diagnostic.levelno == level
-        assert message in logging.Formatter().format(diagnostic)
+        assert diagnostic.levelno == logging.ERROR
+        assert "queue closed" in logging.Formatter().format(diagnostic)
 
     def test_diagnostic_fallback_cannot_reenter_a_worker_handler(
         self, monkeypatch: pytest.MonkeyPatch
@@ -130,7 +124,9 @@ class TestWorkerLogHandler:
         handler.handle(record)
 
         send_log.assert_called_once()
-        (payload,) = send_log.call_args.args
+        (message,) = send_log.call_args.args
+        assert isinstance(message, WorkerLog)
+        payload = message.fields
         assert payload["name"] == "test.emit"
         assert payload["levelno"] == logging.INFO
         assert payload["msg"] == "Test message"
@@ -147,7 +143,7 @@ class TestWorkerLogHandler:
         record = logging.LogRecord(logger.name, logging.WARNING, "t.py", 1, "message", (), None)
 
         receive = worker_log_receiver([])
-        receive(vars(record))
+        receive(WorkerLog(vars(record)))
 
         assert caplog.messages == ["message"]
         send_log.assert_not_called()
@@ -193,7 +189,9 @@ class TestWorkerLogHandler:
             record = base.makeRecord("test.exception", logging.ERROR, "t.py", 1, "Error", (), exc)
 
         handler.handle(record)
-        (payload,) = send_log.call_args.args
+        (message,) = send_log.call_args.args
+        assert isinstance(message, WorkerLog)
+        payload = message.fields
         assert payload["exc_info"] is None
         assert "ValueError: Test error" in payload["exc_text"]
 
@@ -212,21 +210,21 @@ class TestCentralizedLoggingPlugin:
         receive = worker_log_receiver(plugins)
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            receive(vars(record))
+            receive(WorkerLog(vars(record)))
         assert caplog.messages == ["info"]
 
     def test_filtered_by_level(self, caplog) -> None:
         receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.WARNING)])
         info = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.DEBUG):
-            receive(vars(info))
+            receive(WorkerLog(vars(info)))
         assert "info" not in caplog.text
 
     def test_coordinator_logger_level_is_respected(self, caplog) -> None:
         receive = worker_log_receiver([CentralizedLoggingPlugin(level=logging.DEBUG)])
         record = logging.LogRecord("test.logger", logging.INFO, "worker.py", 1, "info", (), None)
         with caplog.at_level(logging.WARNING, logger=record.name):
-            receive(vars(record))
+            receive(WorkerLog(vars(record)))
         assert caplog.records == []
 
     def test_restores_log_record_fields_and_exception_text(self, caplog) -> None:
@@ -241,7 +239,7 @@ class TestCentralizedLoggingPlugin:
         record.levelname = "CUSTOM"
         payload = {**vars(record), "daglite_task_name": "test_task"}
         with caplog.at_level(logging.INFO):
-            receive(payload)
+            receive(WorkerLog(payload))
         restored = caplog.records[-1]
         assert restored.getMessage() == "failed"
         assert restored.pathname == "/worker/module.py"
@@ -323,7 +321,7 @@ def test_lifecycle_logger_formats_task_events(
         name=logger.name, level=logging.DEBUG, config={"version": 1, "incremental": True}
     )
     with session(plugins=plugin) as ctx:
-        ctx._event_processor.dispatch(
+        ctx._transport.dispatch(
             TaskEvent(
                 session_id=ctx.session_id,
                 task_id=uuid4(),

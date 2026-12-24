@@ -91,9 +91,7 @@ class BackendManager:
 
     def close(self) -> None:
         """Close submissions and wait for owned backends to stop."""
-        with self._lock:
-            self._closed = True
-        self._stop_backends(wait_for_shutdown=True)
+        self._stop_backends(closing=True)
 
     @classmethod
     def _get_global(cls) -> BackendManager:
@@ -180,12 +178,18 @@ class BackendManager:
 
         If another call is already stopping the backends, return immediately.
         """
-        self._stop_backends(wait_for_shutdown=False)
+        self._stop_backends(closing=False)
 
-    def _stop_backends(self, *, wait_for_shutdown: bool) -> None:
+    def _stop_backends(self, *, closing: bool) -> None:
         """Stop the backends or, for session teardown, wait for an existing shutdown."""
+        # A backend can be waiting for this very callback to finish draining its queue.
+        if self._session is not None:
+            self._session._transport.check_can_wait()
+
         caller = threading.get_ident()
         with self._lock:
+            if closing:
+                self._closed = True
             if self._shutdown is None:
                 owner, finished = caller, threading.Event()
                 self._shutdown = owner, finished
@@ -197,7 +201,7 @@ class BackendManager:
 
         if backends is None:
             # Only the session owner waits. A recursive call cannot wait for itself.
-            if wait_for_shutdown and owner != caller:
+            if closing and owner != caller:
                 finished.wait()
             return
 

@@ -18,8 +18,8 @@ from typing_extensions import override
 
 from daglite._context import BackendContext
 from daglite._context import SubmitContext
+from daglite._transport import WorkerSender
 from daglite.backends.base import Backend
-from daglite.plugins._events import EVENT_QUEUE_SIZE
 from daglite.plugins._worker import WorkerPluginError
 
 if TYPE_CHECKING:
@@ -133,6 +133,8 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
+        from ctypes import c_bool
+
         from daglite.logging._worker import snapshot_worker_log_levels
 
         assert self._session is not None
@@ -141,30 +143,37 @@ class ProcessBackend(Backend):
         log_levels = snapshot_worker_log_levels(plugins)
 
         with ExitStack() as cleanup:
-            # A queue server acknowledges accepted events without a worker feeder thread.
-            # A worker exit can then lose its own in-flight event without corrupting the queue.
-            queue_manager = cleanup.enter_context(self._mp_context.Manager())
-            event_queue = queue_manager.Queue(maxsize=EVENT_QUEUE_SIZE)
-
-            event_processor = self._session._event_processor
-            source_id = event_processor.add_source(event_queue)
-            cleanup.callback(event_processor.remove_source, source_id)
-
+            # Stop the pool, drain the shared queue, then release the queue server.
+            manager = cleanup.enter_context(self._mp_context.Manager())
+            queue = manager.Queue()
+            # Only the coordinator writes this flag. A worker killed mid-check
+            # cannot leave a lock held, as it could with multiprocessing.Event.
+            failed = self._mp_context.RawValue(c_bool)
+            publisher = self._session._task_publisher
             payload = _ProcessPayload(
                 context_data=context_data,
-                event_queue=event_queue,
-                task_session_id=self._session.session_id
-                if event_processor.has_task_observers
-                else None,
+                sender=WorkerSender(queue, failed),
+                task_session_id=publisher.session_id if publisher is not None else None,
                 log_levels=log_levels,
             )
 
-            self._executor = ProcessPoolExecutor(
+            executor = ProcessPoolExecutor(
                 max_workers=self._settings.max_parallel_processes,
                 mp_context=self._mp_context,
                 initializer=_process_initializer,
                 initargs=(payload,),
             )
+            # Workers start on first submission. A failed constructor must never
+            # wait on a consumer callback while the backend manager lock is held.
+            transport = self._session._transport
+            try:
+                source_id = transport.add_source(queue, failed)
+            except BaseException:
+                executor.shutdown(wait=True)
+                raise
+            if source_id is not None:
+                cleanup.callback(transport.remove_source, source_id)
+            self._executor = executor
             self._queue_cleanup = cleanup.pop_all()
 
     def _start_bare(self) -> None:  # pragma: no cover - bare process backend
@@ -176,6 +185,8 @@ class ProcessBackend(Backend):
 
     @override
     def _stop(self) -> None:
+        if self._session is not None:
+            self._session._transport.check_can_wait()
         with self._queue_cleanup:
             self._executor.shutdown(wait=True)
 
@@ -197,7 +208,7 @@ class _ProcessPayload:
     """Serializable bundle sent to ``ProcessPoolExecutor`` workers via the initializer."""
 
     context_data: dict[str, Any]
-    event_queue: Any
+    sender: WorkerSender
     task_session_id: UUID | None
     log_levels: WorkerLogLevels
 
@@ -233,12 +244,10 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     """
     from daglite.logging._worker import install_worker_log_forwarding
     from daglite.plugins._events import TaskPublisher
-    from daglite.plugins._events import WorkerTransport
 
-    transport = WorkerTransport(payload.event_queue)
-    install_worker_log_forwarding(transport.send_log, payload.log_levels)
+    install_worker_log_forwarding(payload.sender.send, payload.log_levels)
     publisher = (
-        TaskPublisher(payload.task_session_id, transport.send_event)
+        TaskPublisher(payload.task_session_id, payload.sender.send)
         if payload.task_session_id is not None
         else None
     )

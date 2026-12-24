@@ -7,8 +7,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from daglite._transport import TRANSPORT_DIAGNOSTIC
 from daglite.logging.core import TaskContextFilter
-from daglite.plugins._events import TRANSPORT_DIAGNOSTIC
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerLog:
+    """Record fields prepared in a worker for replay through the original named logger."""
+
+    fields: dict[str, Any]
 
 
 class CentralizedLoggingPlugin:
@@ -31,12 +38,12 @@ def _minimum_log_level(plugins: Iterable[object]) -> int:
     return min(levels, default=logging.NOTSET)
 
 
-def worker_log_receiver(plugins: Iterable[object]) -> Callable[[dict[str, Any]], None]:
+def worker_log_receiver(plugins: Iterable[object]) -> Callable[[WorkerLog], None]:
     """Replay worker records through coordinator logging, even without a logging plugin."""
     minimum = _minimum_log_level(plugins)
 
-    def replay(fields: dict[str, Any]) -> None:
-        record = logging.makeLogRecord(fields)
+    def replay(message: WorkerLog) -> None:
+        record = logging.makeLogRecord(message.fields)
         logger = logging.getLogger(record.name)
         if record.levelno >= minimum and logger.isEnabledFor(record.levelno):
             record._daglite_already_forwarded = True  # type: ignore[attr-defined]
@@ -70,7 +77,7 @@ def snapshot_worker_log_levels(plugins: Iterable[object]) -> WorkerLogLevels:
 
 
 def install_worker_log_forwarding(
-    send_log: Callable[[dict[str, Any]], None], levels: WorkerLogLevels
+    send_log: Callable[[WorkerLog], None], levels: WorkerLogLevels
 ) -> None:
     """Route process worker loggers to the coordinator from worker startup."""
     root = logging.getLogger()
@@ -97,7 +104,7 @@ class WorkerLogHandler(logging.Handler):
     """Send process worker log records to the coordinator."""
 
     def __init__(
-        self, send_log: Callable[[dict[str, Any]], None], *, minimum: int = logging.NOTSET
+        self, send_log: Callable[[WorkerLog], None], *, minimum: int = logging.NOTSET
     ) -> None:
         super().__init__()
         self.addFilter(TaskContextFilter())
@@ -134,7 +141,7 @@ class WorkerLogHandler(logging.Handler):
             if record.exc_info and not record.exc_text:
                 payload["exc_text"] = logging.Formatter().formatException(record.exc_info)
             payload["exc_info"] = None
-            self._send_log(payload)
+            self._send_log(WorkerLog(payload))
         except Exception:
             self.handleError(record)
         finally:

@@ -6,6 +6,7 @@ import logging
 import pickle
 from asyncio import CancelledError
 from collections.abc import Iterator
+from ctypes import c_bool
 from functools import partial
 from importlib.util import find_spec
 from queue import Queue
@@ -74,10 +75,12 @@ def test_catalog_only_subscriber_skips_task_snapshots(monkeypatch: pytest.Monkey
     assert received == []
 
 
-@pytest.mark.parametrize("broken_logging", [False, True])
-@pytest.mark.parametrize("failure", [ValueError, CancelledError])
+@pytest.mark.parametrize("logging_failure", [None, OSError, SystemExit])
+@pytest.mark.parametrize("failure", [ValueError, CancelledError, SystemExit])
 def test_named_observers_keep_registration_order_after_failure(
-    broken_logging: bool, failure: type[BaseException], monkeypatch: pytest.MonkeyPatch
+    logging_failure: type[BaseException] | None,
+    failure: type[BaseException],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = []
     diagnostics = []
@@ -95,8 +98,8 @@ def test_named_observers_keep_registration_order_after_failure(
     class Diagnostics(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
             diagnostics.append(self.format(record))
-            if broken_logging:
-                raise OSError("log file unavailable")
+            if logging_failure is not None:
+                raise logging_failure("log file unavailable")
 
     logger = logging.getLogger("daglite.plugins")
     monkeypatch.setattr(logger, "handlers", [Diagnostics(logging.ERROR)])
@@ -110,11 +113,21 @@ def test_named_observers_keep_registration_order_after_failure(
         assert ctx.plugin_manager.get_plugin("progress") is last
         records = [_task(ctx.session_id), _task(ctx.session_id)]
         for record in records:
-            ctx._event_processor.dispatch(record)
+            ctx._transport.dispatch(record)
 
     assert calls == [(label, record.task_id) for record in records for label in "ABC"]
     assert len(diagnostics) == 2
     assert all("observer failed" in message for message in diagnostics)
+
+
+def test_system_exit_from_a_synchronous_hook_reaches_the_caller() -> None:
+    class Plugin:
+        @hook.before_task
+        def stop(self) -> None:
+            raise SystemExit("stop task")
+
+    with session(plugins=Plugin()), pytest.raises(SystemExit, match="stop task"):
+        double(3)
 
 
 def test_subscriber_without_qualname_logs_callable_type_and_error(
@@ -130,7 +143,7 @@ def test_subscriber_without_qualname_logs_callable_type_and_error(
     monkeypatch.setattr(logger, "handlers", [caplog.handler])
     monkeypatch.setattr(logger, "propagate", False)
     with session(plugins=Observer()) as ctx:
-        ctx._event_processor.dispatch(_task(ctx.session_id))
+        ctx._transport.dispatch(_task(ctx.session_id))
 
     assert any("partial" in message for message in caplog.messages)
     assert "ValueError: observer failed" in caplog.text
@@ -155,8 +168,8 @@ def test_task_and_catalog_events_share_one_consumer_and_drain_before_session_end
 
     with session(plugins=Observer()) as ctx:
         task, catalog = _task(ctx.session_id), _catalog(ctx.session_id)
-        ctx._event_processor.dispatch(task)
-        ctx._event_processor.dispatch(catalog)
+        ctx._transport.dispatch(task)
+        ctx._transport.dispatch(catalog)
 
     consumer = calls[0][2]
     assert consumer != caller
@@ -189,12 +202,35 @@ def test_worker_messages_reach_original_observers_without_serializing_their_stat
         worker = deserialize_plugin_manager(pickle.loads(pickle.dumps(configs)))
         assert isinstance(worker.get_plugin("mixed"), SerializablePlugin)
         queue: Queue[bytes] = Queue()
-        source = ctx._event_processor.add_source(queue)
+        source = ctx._transport.add_source(queue, c_bool())
+        assert source is not None
         task = _task(ctx.session_id)
         queue.put(pickle.dumps(_catalog(ctx.session_id)))
         queue.put(pickle.dumps(task))
-        ctx._event_processor.remove_source(source)
+        ctx._transport.remove_source(source)
         assert observer.tasks == mixed.tasks == [task]
+
+
+def test_unknown_message_and_schema_are_ignored_before_dispatch(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    received: list[TaskEvent] = []
+
+    class Observer:
+        @event.task
+        def record(self, event: TaskEvent) -> None:
+            received.append(event)
+
+    with session(plugins=Observer()) as ctx:
+        obsolete = _task(ctx.session_id)
+        object.__setattr__(obsolete, "schema_version", 2)
+        valid = _task(ctx.session_id)
+        ctx._transport.dispatch({"msg": "not a worker log"})
+        ctx._transport.dispatch(obsolete)
+        ctx._transport.dispatch(valid)
+
+    assert received == [valid]
+    assert caplog.messages.count("Ignoring an invalid plugin event envelope") == 2
 
 
 def test_duplicate_subscriptions_fail_at_session_setup() -> None:
