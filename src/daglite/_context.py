@@ -39,7 +39,7 @@ class BaseContext:
 
     @classmethod
     def get(cls) -> Self | None:
-        """Returns the active context, or `None` if outside a session."""
+        """Return the active instance of this context class, or `None` if none is active."""
         return cls.__var__.get()
 
     def __enter__(self) -> Self:
@@ -88,8 +88,8 @@ class SessionContext(BaseContext):
         _transport: Coordinator consumer owned by this session.
         _task_publisher: Local task event destination when this session has subscribers.
         session_id: Unique identifier for this session.
-        backend:  Default backend to use for task execution, or `None` when inheriting from settings.
-        cache_store:  Default cache store to use for tasks, or `None` when inheriting from settings.
+        backend: Default backend for submissions, or `None` when inheriting from settings.
+        cache_store: Default cache store to use for tasks, or `None` when inheriting from settings.
         settings: Settings snapshot for the session.
         timestamp: Unix timestamp when the context was created.
     """
@@ -104,6 +104,7 @@ class SessionContext(BaseContext):
     cache_store: CacheStore | None = None
     settings: DagliteSettings = field(default_factory=lambda: DagliteSettings())
     timestamp: float = field(default_factory=time.time)
+
 
 @dataclass
 class TaskContext(BaseContext):
@@ -121,7 +122,6 @@ class TaskContext(BaseContext):
     metadata: TaskMetadata
     cache_store: CacheStore | None = None
     timestamp: float = field(default_factory=time.time)
-
 
 
 @dataclass
