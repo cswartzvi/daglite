@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -13,7 +14,9 @@ import pytest
 from daglite import map_tasks
 from daglite import session
 from daglite import task
+from daglite._context import BackendContext
 from daglite._context import TaskContext
+from daglite.cache.store import CacheStore
 from daglite.exceptions import TaskError
 from daglite.plugins.hooks.markers import hook_impl
 from daglite.tasks import AsyncTask
@@ -232,6 +235,13 @@ class TestExecutionInsideSession:
         with session():
             assert add(x=10, y=20) == 30
 
+    def test_direct_call_reports_inline_in_thread_session(self) -> None:
+        capture = ParameterCapturePlugin()
+        with session(backend="thread", plugins=capture), BackendContext():
+            add(1, 2)
+
+        assert capture.node_starts[0]["metadata"].backend == "inline"
+
     def test_async_task(self) -> None:
         with session():
             result = asyncio.run(async_add(x=5, y=7))
@@ -327,6 +337,41 @@ class TestCaching:
         with tempfile.TemporaryDirectory() as tmpdir:
             yield tmpdir
 
+    @pytest.mark.parametrize("as_path", [False, True], ids=["store", "path"])
+    @pytest.mark.parametrize("shorthand", [False, True], ids=["cache_store", "cache"])
+    def test_per_task_store(self, tmp_path: Path, as_path: bool, shorthand: bool) -> None:
+        store_path = str(tmp_path / "task")
+        store = CacheStore(store_path)
+        store.put("abc", "from task store")
+        option = store_path if as_path else store
+
+        @task(
+            cache=option if shorthand else True,
+            cache_store=None if shorthand else option,
+            cache_hash=lambda func, bound_args: "abc",
+        )
+        def compute() -> str:
+            return "computed"
+
+        with session(cache_store=str(tmp_path / "session")):
+            assert compute() == "from task store"
+
+    def test_inherit_worker_or_session_store(self, tmp_path: Path) -> None:
+        session_store = CacheStore(str(tmp_path / "session"))
+        session_store.put("abc", "from session store")
+        worker_store = CacheStore(str(tmp_path / "worker"))
+        worker_store.put("abc", "from worker store")
+
+        @task(cache=True, cache_hash=lambda func, bound_args: "abc")
+        def compute() -> str:
+            return "computed"
+
+        with session(cache_store=session_store):
+            with BackendContext():
+                assert compute() == "from session store"
+            with BackendContext(cache_store=worker_store):
+                assert compute() == "from worker store"
+
     def test_cache_hit_avoids_recomputation(self, cache_dir: str) -> None:
         call_count = 0
 
@@ -361,7 +406,7 @@ class TestCaching:
         """Tasks without ``cache=True`` don't use the cache."""
         call_count = 0
 
-        @task  # no cache=True
+        @task(cache_store=cache_dir)
         def uncached(x: int) -> int:
             nonlocal call_count
             call_count += 1

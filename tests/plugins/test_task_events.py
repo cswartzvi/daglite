@@ -20,7 +20,8 @@ from daglite import gather_tasks
 from daglite import map_tasks
 from daglite import session
 from daglite import task
-from daglite._resolvers import resolve_task_metadata
+from daglite._context import BackendContext
+from daglite._context import TaskContext
 from daglite.cache.store import CacheStore
 from daglite.exceptions import TaskError
 from daglite.plugins import TaskEvent
@@ -53,9 +54,9 @@ class _Observer:
 
 @task
 def _origin(item: int) -> tuple[UUID, int, int]:
-    metadata = resolve_task_metadata()
-    assert metadata is not None
-    return metadata.id, os.getpid(), get_ident()
+    context = TaskContext.get()
+    assert context is not None
+    return context.metadata.id, os.getpid(), get_ident()
 
 
 @pytest.mark.parametrize("backend", ["inline", "thread", "process"])
@@ -85,6 +86,22 @@ def test_mapped_events_identify_the_worker_and_reach_one_coordinator_thread(back
             assert record.map_index == index
             assert (record.backend, record.process_id, record.thread_id) == (backend, pid, tid)
         assert records[-1].duration is not None and records[-1].duration >= 0
+
+
+def test_backend_can_inherit_session_hooks_without_inheriting_its_publisher() -> None:
+    calls: list[str] = []
+
+    class Observer(_Observer):
+        @hook.before_task
+        def before(self, metadata: TaskMetadata) -> None:
+            calls.append(metadata.name)
+
+    observer = Observer()
+    with session(plugins=observer), BackendContext():
+        double(2)
+
+    assert calls == ["double"]
+    assert observer.events == []
 
 
 def test_nested_gather_keeps_thread_backend_and_assigns_child_indices() -> None:
@@ -299,7 +316,7 @@ def test_generators_only_publish_start_and_outcome_after_first_pull(is_async: bo
         assert isinstance(unused, AsyncGenerator) and isinstance(early, AsyncGenerator)
         await unused.aclose()
         assert await anext(early) == 0
-        assert resolve_task_metadata() is None
+        assert TaskContext.get() is None
         await early.aclose()
         assert [item async for item in async_count_up(3)] == [0, 1, 2]
         with pytest.raises(TaskError):
@@ -313,7 +330,7 @@ def test_generators_only_publish_start_and_outcome_after_first_pull(is_async: bo
             assert isinstance(unused, Generator) and isinstance(early, Generator)
             unused.close()
             assert next(early) == 0
-            assert resolve_task_metadata() is None
+            assert TaskContext.get() is None
             early.close()
             assert list(count_up(3)) == [0, 1, 2]
             with pytest.raises(TaskError):

@@ -243,7 +243,7 @@ A leading underscore on a module marks its contents as internal to Daglite.
 | Who needs the name? | Where to define it | Example |
 | --- | --- | --- |
 | One file | Use a leading underscore on the function or class. | `_canonical` in `cache/core.py` |
-| Several Daglite modules | Give the shared function or class an unprefixed name in a private module. | `from daglite._resolvers import resolve_map_index` |
+| Several Daglite modules | Give the shared function or class an unprefixed name in a private module. | `from daglite._context import TaskContext` |
 | Applications | Expose a documented name through the public API. | `from daglite import task` |
 
 Do not import a private function or class from another file, even in tests. Exercise

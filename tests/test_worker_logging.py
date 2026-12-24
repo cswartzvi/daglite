@@ -11,12 +11,14 @@ import pytest
 from daglite import map_tasks
 from daglite import session
 from daglite import task
-from daglite._resolvers import resolve_plugin_manager
-from daglite._resolvers import resolve_task_metadata
+from daglite._context import BackendContext
+from daglite._context import SessionContext
+from daglite._context import TaskContext
 from daglite.backends.manager import BackendManager
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
+from daglite.plugins.manager import task_plugin_manager
 from daglite.settings import DagliteSettings
 
 from .examples.plugins import PluginWithTaskHooks
@@ -59,7 +61,9 @@ def report_from_worker(value: int) -> list[tuple[str, float, int]]:
     except ValueError:
         logger.log(35, "worker caught an exception", exc_info=True, stack_info=True)
 
-    manager = resolve_plugin_manager()
+    worker = BackendContext.get()
+    assert worker is not None and worker.plugin_manager is not None
+    manager = worker.plugin_manager
     assert manager.get_plugin("coordinator") is None
     assert manager.get_plugin("lifecycle") is None
     states = []
@@ -143,7 +147,10 @@ def test_worker_logging_uses_coordinator_handlers_and_named_plugins(
 
 @task
 def _read_counter(_input: int) -> int:
-    component = resolve_plugin_manager().get_plugin("PluginWithTaskHooks")
+    context = BackendContext.get() or SessionContext.get()
+    assert context is not None and context.plugin_manager is not None
+    manager = task_plugin_manager(context.plugin_manager)
+    component = manager.get_plugin("PluginWithTaskHooks")
     assert isinstance(component, SerializablePlugin)
     return component.call_count
 
@@ -179,9 +186,9 @@ def _log_identity(index: int) -> str:
     logger = logging.getLogger("example.identity")
     logger.warning("in task %d", index)
     logger.warning("override %d", index, extra={"daglite_task_key": "custom", "job_id": index})
-    metadata = resolve_task_metadata()
-    assert metadata is not None
-    return str(metadata.id)
+    context = TaskContext.get()
+    assert context is not None
+    return str(context.metadata.id)
 
 
 @pytest.mark.parametrize("backend", ["inline", "thread", "process"])

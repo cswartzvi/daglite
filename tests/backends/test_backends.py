@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from daglite._resolvers import resolve_map_index
+from daglite._context import SubmitContext
 from daglite.backends.manager import BackendManager
 from daglite.plugins import TaskEvent
 from daglite.plugins import event
@@ -42,6 +42,12 @@ def _double(x: int) -> int:
 
 def _boom(x: int) -> int:
     raise ValueError("kaboom")
+
+
+def _submitted_map_index() -> int | None:
+    submission = SubmitContext.get()
+    assert submission is not None
+    return submission.map_index
 
 
 def _run_task_and_exit() -> None:
@@ -70,10 +76,10 @@ class TestProcessSubmission:
     def test_submit_context_is_scoped_to_one_call(self) -> None:
         with session(settings=DagliteSettings(max_parallel_processes=1)):
             backend = BackendManager.get_active().get("process")
-            result = backend.submit(resolve_map_index, (), map_index=9)
+            result = backend.submit(_submitted_map_index, (), map_index=9)
             assert result.result(timeout=10) == 9
-            assert backend.submit(resolve_map_index, ()).result(timeout=10) is None
-            assert resolve_map_index() is None
+            assert backend.submit(_submitted_map_index, ()).result(timeout=10) is None
+            assert SubmitContext.get() is None
 
     def test_failed_call_restores_worker_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Use one inspectable worker so we can check its context outside the submission wrapper.
@@ -83,7 +89,7 @@ class TestProcessSubmission:
                 backend = BackendManager.get_active().get("process")
                 with pytest.raises(ValueError, match="kaboom"):
                     backend.submit(_boom, (1,), map_index=9).result(timeout=10)
-                assert worker.submit(resolve_map_index).result(timeout=10) is None
+                assert worker.submit(SubmitContext.get).result(timeout=10) is None
 
     @pytest.mark.parametrize("fail_at", ["executor", "attach"])
     def test_failed_process_start_releases_resources_without_waiting_for_callbacks(
