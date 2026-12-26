@@ -17,6 +17,7 @@ from typing_extensions import override
 from daglite.cache.core import CACHE_MISS
 from daglite.tasks._base import Task
 from daglite.tasks._execution import TaskExecution
+from daglite.tasks._execution import UnsupportedStreamSend
 from daglite.tasks._execution import task_execution
 
 P = ParamSpec("P")
@@ -122,8 +123,12 @@ class SyncTaskStream(Task[P, Iterator[R]]):
     """
     Wraps a generator function as a task that starts on first iteration.
 
-    The iterator restores the caller's context before each yield. Calling
-    `close()` after a yield runs the generator's cleanup in the task context.
+    `send(None)` advances the stream like `next()`. Sending any other value after
+    a yield closes the stream and raises `TypeError`. The wrapper discards the
+    generator's return value and does not forward `throw()`.
+
+    The iterator restores the caller's context before each yield. Calling `close()`
+    after a yield runs the generator's cleanup in the task context.
     """
 
     func: Callable[P, Generator[R, None, None]]
@@ -142,7 +147,7 @@ class SyncTaskStream(Task[P, Iterator[R]]):
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Iterator[R]:
         return self._stream(*args, **kwargs)
 
-    def _stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
+    def _stream(self, *args: Any, **kwargs: Any) -> Generator[Any, object, None]:
         """Advances the generator in the task context and yields in the caller's context."""
         with task_execution(self, *args, **kwargs) as run:
             with run.context:
@@ -158,7 +163,9 @@ class SyncTaskStream(Task[P, Iterator[R]]):
                         run.call_hook(run.hook.node_iteration, index=index)
 
                     # Yielding inside run.context would leak the task context to the caller.
-                    yield item
+                    sent = yield item
+                    if sent is not None:
+                        raise UnsupportedStreamSend
             finally:
                 with run.context:
                     stream.close()
@@ -170,6 +177,10 @@ class SyncTaskStream(Task[P, Iterator[R]]):
 class AsyncTaskStream(Task[P, AsyncIterator[R]]):
     """
     Wraps an async generator function as a task that starts on first async iteration.
+
+    `asend(None)` advances the stream like `anext()`. Sending any other value
+    after a yield closes the stream and raises `TypeError`. The wrapper does
+    not forward `athrow()` to the async generator.
 
     The async iterator restores the caller's context before each yield. Awaiting
     `aclose()` after a yield runs the generator's cleanup in the task context.
@@ -191,7 +202,7 @@ class AsyncTaskStream(Task[P, AsyncIterator[R]]):
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> AsyncIterator[R]:
         return self._stream(*args, **kwargs)
 
-    async def _stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+    async def _stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, object]:
         """Advances the async generator in the task context and yields in the caller's context."""
         with task_execution(self, *args, **kwargs) as run:
             with run.context:
@@ -207,7 +218,9 @@ class AsyncTaskStream(Task[P, AsyncIterator[R]]):
                         run.call_hook(run.hook.node_iteration, index=index)
 
                     # Yielding inside run.context would leak the task context to the caller.
-                    yield item
+                    sent = yield item
+                    if sent is not None:
+                        raise UnsupportedStreamSend
             finally:
                 with run.context:
                     await stream.aclose()

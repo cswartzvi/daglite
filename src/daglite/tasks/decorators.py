@@ -63,8 +63,12 @@ def task(
 
     A regular function runs on call. A coroutine task starts when its coroutine
     is awaited or scheduled. A generator task returns a sync or async iterator
-    whose first iteration starts the task. Stream annotations use `Iterator[T]`
-    or `AsyncIterator[T]` because the wrapper forwards only yielded items.
+    whose first iteration starts the task.
+
+    Task streams expose yielded items through `Iterator[T]` or `AsyncIterator[T]`.
+    After a yield, sending a non-`None` value with `send()` or `asend()` closes
+    the stream and raises `TypeError`. The wrapper does not forward exceptions
+    into the producer or expose a generator's return value.
 
     Task hooks run where the task executes. Sessions with task subscribers also
     receive lifecycle events. Only task body failures trigger retries. If the

@@ -31,6 +31,10 @@ from daglite.tasks.metadata import TaskMetadata
 # region Public
 
 
+class UnsupportedStreamSend(Exception):
+    """Signals that the caller sent a non-`None` value to a suspended stream."""
+
+
 @contextmanager
 def task_execution(task: Task[..., Any], /, *args: Any, **kwargs: Any) -> Generator[TaskExecution]:
     """
@@ -43,7 +47,7 @@ def task_execution(task: Task[..., Any], /, *args: Any, **kwargs: Any) -> Genera
 
     The wrapper handles cache hits and successful completion. This context manager
     reports failures during cache setup and execution. It publishes `cancelled` on
-    cancellation and `closed` on early generator exit, then re-raises the signal.
+    cancellation and `closed` on early generator exit or an unsupported send.
 
     Args:
         task: The task being executed.
@@ -54,6 +58,7 @@ def task_execution(task: Task[..., Any], /, *args: Any, **kwargs: Any) -> Genera
         A `TaskExecution` with its metadata, hooks, publisher and cache store resolved.
 
     Raises:
+        TypeError: The caller sent a non-`None` value to a suspended stream.
         TaskError: The task body failed after all allowed attempts. The original
             exception is available as `__cause__`.
     """
@@ -91,8 +96,12 @@ def task_execution(task: Task[..., Any], /, *args: Any, **kwargs: Any) -> Genera
     except CancelledError:
         run.publish("cancelled", duration=run.elapsed())
         raise
-    except GeneratorExit:
+    except (GeneratorExit, UnsupportedStreamSend) as exc:
         run.publish("closed", duration=run.elapsed())
+        if isinstance(exc, UnsupportedStreamSend):
+            # Only this stream closed. An enclosing task sees an ordinary caller error.
+            method = "asend" if task.is_async else "send"
+            raise TypeError(f"Task streams only support {method}(None).") from None
         raise
     except Exception as exc:
         run.fail(exc)

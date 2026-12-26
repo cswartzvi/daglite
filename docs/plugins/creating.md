@@ -96,7 +96,7 @@ Each invocation has its own `task_id`, shared across retries. The frozen record 
 | Success on the first retry | `started` → `retrying` → `retry_finished` → `completed` |
 | Failure after one retry | `started` → `retrying` → `retry_finished` → `failed` |
 | Cancellation during execution | `started` → `cancelled` |
-| Explicit early generator close after the first pull | `started` → `closed` |
+| Early close or rejected non-`None` send after a yield | `started` → `closed` |
 
 Retries count from `attempt=1`. Inspect `succeeded` on `retry_finished`. A `failed` event identifies the exception class in `error_type` and the `failure_stage` as `body`, `hook` or `cache`. A cache lookup can fail before `started`. A cache write or completion hook can fail after the body returns. Only body failures trigger retries. If the error hook also raises, `TaskError` keeps the original body error as its cause.
 
