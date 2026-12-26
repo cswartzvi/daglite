@@ -4,6 +4,8 @@
 
 """Development sessions for testing, type checking and formatting the planning model."""
 
+import os
+
 import nox
 import nox_uv
 
@@ -25,6 +27,18 @@ def test(session: nox.Session) -> None:
     python = session.python
     if python in ("3.14", "3.15"):
         python = f"{python}+gil"
+
+    sync_args: list[str] = []
+    pytest_args: list[str] = []
+    if os.environ.get("DAGLITE_SKIP_POLARS") == "true":
+        sync_args.append("--no-extra=polars")
+        # Doctest collection imports these modules even when Polars is absent.
+        pytest_args = [
+            "--ignore=src/daglite/integrations/pandera/polars.py",
+            "--ignore=tests/integrations/test_pandera_polars.py",
+            "--ignore=tests/typing/pandera_validate.py",
+        ]
+
     session.run_install(
         "uv",
         "sync",
@@ -34,6 +48,7 @@ def test(session: nox.Session) -> None:
         "--group=test",
         "--all-extras",
         f"--python={python}",
+        *sync_args,
     )
     session.run(
         "python",
@@ -42,6 +57,7 @@ def test(session: nox.Session) -> None:
         "--cov",
         "--cov-branch",
         "--cov-report=term-missing",
+        *pytest_args,
         *session.posargs,
     )
 
