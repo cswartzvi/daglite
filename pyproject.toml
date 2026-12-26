@@ -32,13 +32,15 @@ polars = ["polars>=1.39.3"]
 
 [dependency-groups]
 dev = [
-    "nox",
-    "pandas-stubs",
-    "poethepoet",
     "pre-commit",
-    "pre-commit-uv>=4.2.0",
-    "ruff",
+    "pre-commit-uv",
+    "ipykernel",
+    { include-group = "nox" },
+    { include-group = "test" },
+    { include-group = "type_check" },
+    { include-group = "lint" },
 ]
+nox = ["nox", "nox-uv"]
 test = [
     "mypy",
     "pytest",
@@ -48,12 +50,12 @@ test = [
     "pyright>=1.1.407",
     "ty>=0.0.107",
 ]
+type_check = ["ty"]
+lint = ["ruff"]
 docs = [
     "mkdocstrings[python]>=0.29",
     "zensical>=0.0.24",
 ]
-repl = ["ipython"]
-notebook = ["ipykernel"]
 
 # --- tool.coverage ---
 
