@@ -100,6 +100,15 @@ class BaseTask(abc.ABC, Generic[P, R]):
         """Signature of the underlying function."""
         return inspect.signature(self.func)
 
+    def __post_init__(self) -> None:
+        """Preserves the wrapped function's docstring on the task instance."""
+        object.__setattr__(self, "__doc__", self.func.__doc__)
+
+    @property
+    def __wrapped__(self) -> Callable[..., Any]:
+        """The original callable used by Python's inspection tools."""
+        return self.func
+
     def resolve_name(
         self,
         bound: dict[str, Any],
