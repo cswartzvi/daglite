@@ -10,6 +10,12 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+members = [
+    "daglite",
+    "daglite-catalog",
+]
+
 [[package]]
 name = "annotated-types"
 version = "0.8.0"
@@ -319,17 +325,16 @@ dependencies = [
 
 [package.optional-dependencies]
 catalog = [
-    { name = "pydantic" },
+    { name = "daglite-catalog" },
 ]
 pandas = [
-    { name = "pandas" },
+    { name = "daglite-catalog", extra = ["pandas"] },
 ]
 pandera = [
-    { name = "pandera" },
-    { name = "pydantic" },
+    { name = "daglite-catalog", extra = ["pandera"] },
 ]
 polars = [
-    { name = "polars" },
+    { name = "daglite-catalog", extra = ["polars"] },
 ]
 
 [package.dev-dependencies]
@@ -376,13 +381,12 @@ type-check = [
 requires-dist = [
     { name = "cloudpickle", specifier = ">=3.0" },
     { name = "cyclopts", specifier = ">=4.10.0" },
+    { name = "daglite-catalog", marker = "extra == 'catalog'", editable = "packages/daglite-catalog" },
+    { name = "daglite-catalog", extras = ["pandas"], marker = "extra == 'pandas'", editable = "packages/daglite-catalog" },
+    { name = "daglite-catalog", extras = ["pandera"], marker = "extra == 'pandera'", editable = "packages/daglite-catalog" },
+    { name = "daglite-catalog", extras = ["polars"], marker = "extra == 'polars'", editable = "packages/daglite-catalog" },
     { name = "fsspec", specifier = ">=2026.1.0" },
-    { name = "pandas", marker = "extra == 'pandas'", specifier = ">=2.2" },
-    { name = "pandera", marker = "extra == 'pandera'", specifier = ">=0.36,<1" },
     { name = "pluggy", specifier = ">=1.6.0" },
-    { name = "polars", marker = "extra == 'polars'", specifier = ">=1.39.3" },
-    { name = "pydantic", marker = "extra == 'catalog'", specifier = ">=2.12,<3" },
-    { name = "pydantic", marker = "extra == 'pandera'", specifier = ">=2.12,<3" },
     { name = "rich", specifier = ">=14.3.3" },
     { name = "typing-extensions", specifier = ">=4.15.0" },
 ]
@@ -424,6 +428,38 @@ test = [
     { name = "ty", specifier = ">=0.0.107" },
 ]
 type-check = [{ name = "ty" }]
+
+[[package]]
+name = "daglite-catalog"
+version = "0.1.0"
+source = { editable = "packages/daglite-catalog" }
+dependencies = [
+    { name = "fsspec" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+
+[package.optional-dependencies]
+pandas = [
+    { name = "pandas" },
+]
+pandera = [
+    { name = "pandera" },
+]
+polars = [
+    { name = "polars" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fsspec", specifier = ">=2026.1.0" },
+    { name = "pandas", marker = "extra == 'pandas'", specifier = ">=2.2" },
+    { name = "pandera", marker = "extra == 'pandera'", specifier = ">=0.36,<1" },
+    { name = "polars", marker = "extra == 'polars'", specifier = ">=1.39.3" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "typing-extensions", specifier = ">=4.15.0" },
+]
+provides-extras = ["pandas", "pandera", "polars"]
 
 [[package]]
 name = "debugpy"

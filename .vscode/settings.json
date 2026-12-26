@@ -52,7 +52,7 @@
   "python.languageServer": "Pylance",
   "python.terminal.activateEnvInCurrentTerminal": true,
   "python.terminal.activateEnvironment": false,
-  "python.testing.pytestArgs": ["tests"],
+  "python.testing.pytestArgs": ["tests", "packages/daglite-catalog/tests"],
   "python.testing.pytestEnabled": true,
   "python.testing.unittestEnabled": false,
   "ty.disableLanguageServices": true

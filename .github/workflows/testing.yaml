@@ -38,6 +38,10 @@ jobs:
           uv run --locked --only-group nox nox --error-on-missing-interpreters
           -s "test-${{ matrix.python-version }}" -- --cov-report=xml -v
 
+      - name: Check isolated wheel installs
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == env.TARGET_PYTHON
+        run: uv run --locked --only-group nox nox -s wheels
+
       # Upload coverage reports to Codecov for latest Python on Ubuntu only
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@v5

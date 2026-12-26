@@ -85,7 +85,7 @@ mkdocstrings.handlers.python.options.show_symbol_type_heading = true
 mkdocstrings.handlers.python.options.show_signature_annotations = true
 mkdocstrings.handlers.python.options.separate_signature = true
 mkdocstrings.handlers.python.options.line_length = 100
-mkdocstrings.handlers.python.paths = ["src"]
+mkdocstrings.handlers.python.paths = ["src", "packages/daglite-catalog/src"]
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"

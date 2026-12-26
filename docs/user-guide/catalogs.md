@@ -1,13 +1,14 @@
 # Catalogs
 
-A catalog declares where data comes from and where it can be saved. Fields load on first access, validate against their type annotations, and cache their values. Catalogs are usable from ordinary Python code, including outside a Daglite session.
+A catalog declares where data comes from and where it can be saved. Fields load on first access, validate against their type annotations, and cache their values. Install `daglite-catalog` to use catalogs in any Python application without the Daglite workflow runtime.
 
 ```sh
-pip install 'daglite[catalog]'
+pip install daglite-catalog
 ```
 
-To try catalogs from a source checkout before the next release, run
-`pip install -e '.[catalog]'` from the repository root.
+For workflows with catalogs, install `daglite[catalog]`. Both installations support the
+same imports. See [Installation](../getting-started/installation.md#try-the-workspace-before-release)
+to try the local packages before release.
 
 ## Read inputs and save an output
 
@@ -47,7 +48,7 @@ Use `subcatalog_field()` to group fields under a shared context. Use `folder_fie
 
 ## Validate DataFrames
 
-Install `daglite[catalog,pandera,pandas]` or `daglite[catalog,pandera,polars]` for the backend you use. Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
+Install `daglite-catalog[pandera,pandas]` or `daglite-catalog[pandera,polars]` for the backend you use. Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
 
 Use standard CPython for the Polars extra on Python 3.14. Polars 2.2 does not publish a wheel for the free-threaded Python 3.14 build.
 

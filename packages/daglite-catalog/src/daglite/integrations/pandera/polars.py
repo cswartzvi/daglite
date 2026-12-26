@@ -9,7 +9,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
         "Pandera's Polars backend is required for 'daglite.integrations.pandera.polars'. "
-        "Please install it with 'pip install daglite[pandera,polars]'."
+        "Run pip install 'daglite-catalog[pandera,polars]'."
     ) from exc
 
 __all__ = ["to_polars_schema"]

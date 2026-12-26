@@ -31,63 +31,68 @@ cd daglite
 # Install uv if you don't have it
 pip install uv
 
-# Install all development dependencies
-uv sync --all-groups
+# Set up the development tools
+uv sync --locked
 ```
 
-Or with pip:
-
-```bash
-uv pip install -e ".[dev,test,docs]"
-```
+The repository root builds `daglite`. The catalog, validation integrations, and
+their tests live in `packages/daglite-catalog`. Run commands from the root to use
+the shared `uv.lock` and Nox configuration. To work on both packages in your
+editor, run `uv sync --locked --all-packages --all-extras`. Add `--no-extra polars`
+on free-threaded Python 3.14. See [Installation](docs/getting-started/installation.md)
+for isolated installs.
 
 3. **Install pre-commit hooks**
 
 ```bash
-pre-commit install
+uv run pre-commit install
 ```
 
 ### Running Tests
 
+Each Nox test session creates an environment for one Python interpreter. It
+installs both workspace members and their extras from the lockfile, then runs
+the workflow, catalog, integration, and typing tests plus source doctests.
+Coverage includes both source trees. Arguments after `--` go to pytest.
+
 ```bash
-# Run all tests
-pytest
+# Run the full suite on Python 3.11, 3.12, 3.13, and 3.14
+uv run nox -s test
 
-# Run with coverage
-pytest --cov --cov-report=term-missing
+# Run one interpreter or select tests while developing
+uv run nox -s test-3.13
+uv run nox -s test-3.13 -- packages/daglite-catalog/tests
+uv run nox -s test-3.13 -- tests/test_tasks.py
 
-# Run specific test file
-pytest tests/test_tasks.py
-
-# Run specific test
-pytest tests/test_tasks.py::test_task_decorator
+# Verify the distributions in isolated environments
+uv run nox -s wheels
 ```
+
+The `wheels` session builds both packages and checks three clean installs.
+It runs a task with `daglite` alone, validates a field with `daglite-catalog` alone,
+and verifies that `daglite[catalog]` provides both APIs without overlapping files.
+CI runs this session once on Ubuntu. It runs versioned tests on Linux and Windows,
+including `test-3.14t`, which automatically skips Polars. The `test-3.15` and
+`test-3.15t` sessions are opt-in.
+
+### Building packages
+
+`uv build --all-packages` builds both source distributions and wheels in `dist/`.
+To build one, use `uv build --package daglite` or `uv build --package daglite-catalog`.
+Release tags are `core-vX.Y.Z` and `catalog-vX.Y.Z`. Publish the catalog version
+required by the workflow extras before releasing the corresponding Daglite version.
 
 ### Code Quality
 
 ```bash
-# Format code
-ruff format src tests
+# Check both packages with ty
+uv run nox -s check
 
-# Lint code
-ruff check src tests
+# Check Ruff lint and formatting without editing files
+uv run nox -s lint-check
 
-# Type checking
-mypy src
-pyright src
-```
-
-Or use the convenience commands:
-
-```bash
-# Format
-poe format
-
-# Lint
-poe lint
-
-# Test with coverage
-poe test-cov
+# Apply Ruff fixes and formatting
+uv run nox -s lint
 ```
 
 ## 📋 Pull Request Process
@@ -194,11 +199,8 @@ Documentation is in the `docs/` directory and uses [Zensical](https://zensical.o
 ### Building Documentation Locally
 
 ```bash
-# Install docs dependencies
-uv pip install -e ".[docs]"
-
-# Serve docs locally
-zensical serve
+# Install the docs group and serve the site locally
+uv run --group docs zensical serve
 
 # Open http://127.0.0.1:8000 in your browser
 ```

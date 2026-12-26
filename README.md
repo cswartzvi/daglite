@@ -19,59 +19,65 @@ A lightweight, type-safe Python framework for building and executing task-based 
 
 ### Installation
 
-```bash
-uv pip install daglite  # or pip install daglite
-```
+Choose the package you need for Python 3.11 or later.
+
+| Use case | Install |
+| --- | --- |
+| Tasks, workflows, and the CLI | `uv pip install daglite` |
+| [Typed data catalogs](https://cswartzvi.github.io/daglite/user-guide/catalogs/) on their own | `uv pip install daglite-catalog` |
+| Workflows with catalogs | `uv pip install 'daglite[catalog]'` |
+
+To try both packages before release, run `uv sync --no-default-groups --extra catalog` from the repository root.
+Use `from daglite.catalog import Catalog` with either catalog installation.
+The standalone package works without the workflow runtime.
 
 ### A Simple Workflow
 
-Install `daglite[catalog]` for this example and put one integer per line in `numbers.txt`.
+This example runs with just `daglite`.
 
 ```python
-import json
-from pathlib import Path
-
 from daglite import task, workflow
-from daglite.catalog import Catalog, file_field
-
-
-def write_numbers(numbers: list[int], path: str) -> None:
-    Path(path).write_text(json.dumps(numbers), encoding="utf-8")
-
-
-class Output(Catalog):
-    squared: list[int] = file_field("{path}", writer=write_numbers, mode="write")
-
-
-@task
-def load_data(path: str) -> list[int]:
-    with open(path, encoding="utf-8") as f:
-        return [int(line) for line in f]
 
 @task(cache=True)
 def square_all(numbers: list[int]) -> list[int]:
-    return [x ** 2 for x in numbers]
+    return [x**2 for x in numbers]
 
 @task
 def total(numbers: list[int]) -> int:
     return sum(numbers)
 
 @workflow
-def sum_of_squares(path: str, output_path: str) -> int:
-    data = load_data(path=path)
-    squared = square_all(numbers=data)
-    output = Output.load({"path": output_path})
-    output.squared = squared
-    output.save()
-    return total(numbers=squared)
+def sum_of_squares(numbers: list[int]) -> int:
+    return total(square_all(numbers))
 
-result = sum_of_squares(path="numbers.txt", output_path="squared_values.json")
+assert sum_of_squares([1, 2, 3]) == 14
 ```
 
-Tasks execute eagerly — they return real values, not futures. The `@workflow` decorator
-manages the execution context automatically. `cache=True` skips recomputation when a
-cache store is configured and the inputs match. The workflow saves the squared values
-on every run, including when the task returns them from cache.
+Tasks return values eagerly. The `@workflow` decorator manages the execution context.
+With a cache store configured, `cache=True` skips recomputation when the inputs match.
+
+### Save the result with a catalog
+
+With `daglite[catalog]` installed, add the following code after the workflow.
+
+```python
+from pathlib import Path
+
+from daglite.catalog import Catalog, file_field
+
+def write_total(value: int, path: str) -> None:
+    Path(path).write_text(f"{value}\n", encoding="utf-8")
+
+class Output(Catalog):
+    result: int = file_field("{path}", writer=write_total, mode="write")
+
+output = Output.load({"path": "total.txt"})
+output.result = sum_of_squares([1, 2, 3])
+output.save()
+```
+
+The catalog validates the result and writes `total.txt` when you call `save()`,
+even if the workflow used cached values.
 
 ---
 

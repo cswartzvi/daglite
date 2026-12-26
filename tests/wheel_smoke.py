@@ -1,0 +1,50 @@
+"""Check the installed wheels outside the checkout's import path via Nox."""
+
+import sys
+from importlib.metadata import distribution
+from importlib.util import find_spec
+
+
+def check_install(variant: str) -> None:
+    """Exercise the public imports for a single isolated installation."""
+    if variant == "catalog":
+        assert find_spec("daglite.tasks") is None
+        assert find_spec("daglite.cli") is None
+    else:
+        from daglite import task
+
+        @task
+        def square(value: int) -> int:
+            return value * value
+
+        assert square(3) == 9
+
+    if variant == "core":
+        assert find_spec("daglite.catalog") is None
+        assert find_spec("daglite.integrations") is None
+        assert find_spec("pydantic") is None
+        return
+
+    from daglite.catalog import Catalog
+    from daglite.catalog import catalog_field
+    from daglite.integrations.pydantic import validate
+
+    class Data(Catalog):
+        value: int = catalog_field(reader=lambda ctx: ctx["value"])
+
+    @validate
+    def double(value: int) -> int:
+        return value * 2
+
+    assert double(Data.load({"value": "21"}).value) == 42
+    assert all(find_spec(name) is None for name in ("pandas", "pandera", "polars"))
+
+    if variant == "both":
+        core_files = distribution("daglite").files
+        catalog_files = distribution("daglite-catalog").files
+        assert core_files and catalog_files
+        assert set(core_files).isdisjoint(catalog_files)
+
+
+if __name__ == "__main__":
+    check_install(sys.argv[1])

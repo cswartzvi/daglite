@@ -1,6 +1,9 @@
 """Use the same supported Pydantic version throughout the optional integrations."""
 
-_INSTALL = "Pydantic >=2.12,<3 is required. Install it with: pip install 'daglite[catalog]'"
+_INSTALL = (
+    "Pydantic >=2.12,<3 is required. Run pip install daglite-catalog "
+    "or pip install 'daglite[catalog]'."
+)
 
 try:
     from pydantic import ConfigDict as ConfigDict

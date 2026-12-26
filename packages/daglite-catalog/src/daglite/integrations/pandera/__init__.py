@@ -15,7 +15,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
         "The 'pandera' library is required for 'daglite.integrations.pandera'. "
-        "Please install it with 'pip install daglite[pandera]'."
+        "Run pip install 'daglite-catalog[pandera]'."
     ) from exc
 
 from pydantic_core import CoreSchema
