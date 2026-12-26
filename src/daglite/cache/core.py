@@ -84,7 +84,7 @@ def default_cache_hash(func: Callable[..., Any], bound_args: dict[str, Any]) -> 
         source = inspect.getsource(func)
         h.update(source.encode())
     except (OSError, TypeError):  # pragma: no cover
-        h.update(func.__qualname__.encode())
+        h.update(func.__qualname__.encode())  # type: ignore
 
     # Hash each parameter via cloudpickle, normalizing order-sensitive containers first
     for name, value in sorted(bound_args.items()):
