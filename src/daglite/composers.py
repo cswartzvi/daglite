@@ -8,10 +8,13 @@ from collections.abc import Callable
 from collections.abc import Coroutine
 from collections.abc import Iterable
 from collections.abc import Iterator
-from typing import Any, TypeVar, overload
+from typing import TYPE_CHECKING, Any, TypeVar, overload
 
 from daglite._context import SubmitContext
 from daglite._context import TaskContext
+
+if TYPE_CHECKING:
+    from daglite.tasks import Task
 
 R = TypeVar("R")
 
@@ -20,13 +23,13 @@ R = TypeVar("R")
 
 
 @overload
-def map_tasks(  # type: ignore[overload-overlap]
+def map_tasks(
     task: Callable[..., AsyncIterator[R]], *iterables: Iterable[Any], backend: str | None = None
 ) -> list[list[R]]: ...
 
 
 @overload
-def map_tasks(  # type: ignore[overload-overlap]
+def map_tasks(
     task: Callable[..., Iterator[R]], *iterables: Iterable[Any], backend: str | None = None
 ) -> list[list[R]]: ...
 
@@ -77,7 +80,7 @@ def map_tasks(
 
 
 @overload
-async def gather_tasks(  # type: ignore[overload-overlap]
+async def gather_tasks(
     task: Callable[..., AsyncIterator[R]],
     *iterables: Iterable[Any],
     backend: str | None = None,
@@ -118,9 +121,9 @@ async def gather_tasks(
     Raises:
         TypeError: If *task* is not a `@task`-decorated callable or is not async.
     """
-    task = _ensure_task(task, "gather_tasks")
+    wrapped = _ensure_task(task, "gather_tasks")
 
-    if not getattr(task, "is_async", False):
+    if not wrapped.is_async:
         raise TypeError(
             "`gather_tasks` requires an async `@task`. Use `map_tasks` for sync tasks, or make "
             "your task async."
@@ -132,7 +135,7 @@ async def gather_tasks(
         return []
 
     children = [
-        asyncio.create_task(_async_indexed_call(task, i, args)) for i, args in enumerate(items)
+        asyncio.create_task(_async_indexed_call(wrapped, i, args)) for i, args in enumerate(items)
     ]
     group = asyncio.gather(*children)
     try:
@@ -154,24 +157,15 @@ async def gather_tasks(
 # region Internals
 
 
-def _ensure_task(func: Callable[..., Any], func_name: str) -> Any:
-    """
-    Ensure *func* is a daglite `@task`-decorated callable.
+def _ensure_task(func: Callable[..., Any], func_name: str) -> Task[..., Any]:
+    """Returns the existing task or wraps a plain callable with default settings."""
+    from daglite.tasks import Task
+    from daglite.tasks import task
 
-    If a plain callable is passed it is automatically wrapped with the default `@task` settings.
-    Non-callable objects raise `TypeError`.
-    """
-    from daglite.tasks import AsyncTask
-    from daglite.tasks import AsyncTaskStream
-    from daglite.tasks import SyncTask
-    from daglite.tasks import SyncTaskStream
-
-    if isinstance(func, (SyncTask, AsyncTask, SyncTaskStream, AsyncTaskStream)):
+    if isinstance(func, Task):
         return func
 
     if callable(func):
-        from daglite.tasks import task
-
         return task(func)
 
     raise TypeError(
@@ -223,27 +217,24 @@ def _make_backend_callable(func: Callable[..., Any], func_name: str) -> Callable
     """
     task = _ensure_task(func, func_name)
 
-    is_async = getattr(task, "is_async", False)
-    is_gen = getattr(task, "is_generator", False)
-
-    if is_async and is_gen:
+    if task.is_async and task.is_generator:
         return _AsyncGeneratorWrapper(task)
-    if is_async:
+    if task.is_async:
         return _AsyncWrapper(task)
-    if is_gen:
+    if task.is_generator:
         return _GeneratorWrapper(task)
     return task
 
 
-async def _async_indexed_call(task: Callable[..., Any], index: int, args: tuple[Any, ...]) -> Any:
+async def _async_indexed_call(task: Task[..., Any], index: int, args: tuple[Any, ...]) -> Any:
     """
-    Run a gathered item with its own map index and the enclosing submission's backend.
+    Runs a gathered item with its own map index and the enclosing submission's backend.
 
-    Preserve an unset submission backend so task metadata can inherit the worker's
+    An unset submission backend allows task metadata to inherit the worker's
     backend or fall back to inline execution.
     """
     outer = SubmitContext.get()
     with SubmitContext(map_index=index, backend=outer.backend if outer is not None else None):
-        if getattr(task, "is_generator", False):
+        if task.is_generator:
             return [item async for item in task(*args)]
         return await task(*args)

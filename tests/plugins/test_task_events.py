@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import pickle
 from collections.abc import AsyncGenerator
@@ -85,7 +86,8 @@ def test_mapped_events_identify_the_worker_and_reach_one_coordinator_thread(back
             assert record.session_id == ctx.session_id
             assert record.map_index == index
             assert (record.backend, record.process_id, record.thread_id) == (backend, pid, tid)
-        assert records[-1].duration is not None and records[-1].duration >= 0
+        duration = records[-1].duration
+        assert duration is not None and duration >= 0
 
 
 def test_backend_can_inherit_session_hooks_without_inheriting_its_publisher() -> None:
@@ -313,7 +315,7 @@ def test_generators_only_publish_start_and_outcome_after_first_pull(is_async: bo
 
     async def consume() -> None:
         unused, early = async_count_up(2), async_count_up(2)
-        assert isinstance(unused, AsyncGenerator) and isinstance(early, AsyncGenerator)
+        assert inspect.isasyncgen(unused) and inspect.isasyncgen(early)
         await unused.aclose()
         assert await anext(early) == 0
         assert TaskContext.get() is None
@@ -327,7 +329,7 @@ def test_generators_only_publish_start_and_outcome_after_first_pull(is_async: bo
             asyncio.run(consume())
         else:
             unused, early = count_up(2), count_up(2)
-            assert isinstance(unused, Generator) and isinstance(early, Generator)
+            assert inspect.isgenerator(unused) and inspect.isgenerator(early)
             unused.close()
             assert next(early) == 0
             assert TaskContext.get() is None
@@ -337,6 +339,82 @@ def test_generators_only_publish_start_and_outcome_after_first_pull(is_async: bo
                 list(broken_stream(2))
 
     assert observer.phases == ["started", "closed", "started", "completed", "started", "failed"]
+    assert observer.events[-1].failure_stage == "body"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_invalid_send_closes_stream_without_failing_task(is_async: bool) -> None:
+    cleanup: list[TaskContext | None] = []
+    errors: list[Exception] = []
+
+    class Observer(_Observer):
+        @hook.on_task_error
+        def failed(self, error: Exception) -> None:
+            errors.append(error)
+
+    @task
+    def values() -> Generator[int, object, None]:
+        try:
+            yield 1
+            yield 2
+            pytest.fail("Invalid send resumed the producer")
+        finally:
+            cleanup.append(TaskContext.get())
+
+    @task
+    async def async_values() -> AsyncGenerator[int, object]:
+        try:
+            yield 1
+            yield 2
+            pytest.fail("Invalid asend resumed the producer")
+        finally:
+            cleanup.append(TaskContext.get())
+
+    async def consume() -> None:
+        stream = async_values()
+        assert await anext(stream) == 1
+        assert await stream.asend(None) == 2
+        with pytest.raises(TypeError, match="asend.*None"):
+            await stream.asend(0)
+        assert TaskContext.get() is None
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+
+    observer = Observer()
+    with session(plugins=observer):
+        if is_async:
+            asyncio.run(consume())
+        else:
+            stream = values()
+            assert next(stream) == 1
+            assert stream.send(None) == 2
+            with pytest.raises(TypeError, match="send.*None"):
+                stream.send(0)
+            assert TaskContext.get() is None
+            with pytest.raises(StopIteration):
+                next(stream)
+
+    assert errors == []
+    assert observer.phases == ["started", "closed"]
+    assert len(cleanup) == 1 and cleanup[0] is not None
+    assert cleanup[0].metadata.id == observer.events[0].task_id
+
+
+def test_uncaught_invalid_send_fails_only_the_parent() -> None:
+    @task
+    def parent() -> None:
+        stream = count_up(2)
+        assert inspect.isgenerator(stream)
+        next(stream)
+        stream.send("unexpected")
+
+    observer = _Observer()
+    with session(plugins=observer), pytest.raises(TaskError) as caught:
+        parent()
+
+    assert isinstance(caught.value.__cause__, TypeError)
+    assert observer.phases == ["started", "started", "closed", "failed"]
+    assert observer.events[-1].task_id == observer.events[0].task_id
     assert observer.events[-1].failure_stage == "body"
 
 

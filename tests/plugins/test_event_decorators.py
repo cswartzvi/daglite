@@ -69,7 +69,7 @@ def test_catalog_only_subscriber_skips_task_snapshots(monkeypatch: pytest.Monkey
     def unexpected_snapshot(**kwargs: object) -> None:
         pytest.fail("No task subscriber requested a snapshot")
 
-    monkeypatch.setattr("daglite.tasks.TaskEvent", unexpected_snapshot)
+    monkeypatch.setattr("daglite.tasks._execution.TaskEvent", unexpected_snapshot)
     with session(plugins=Observer()):
         assert double(3) == 6
     assert received == []
