@@ -534,6 +534,14 @@ class TestSyncStreamExecution:
     def test_yields_all_items(self) -> None:
         assert list(count_up(n=5)) == [0, 1, 2, 3, 4]
 
+    def test_none_does_not_end_stream(self) -> None:
+        @task
+        def values() -> Iterator[int | None]:
+            yield None
+            yield 1
+
+        assert list(values()) == [None, 1]
+
     def test_empty_stream(self) -> None:
         assert list(count_up(n=0)) == []
 
@@ -565,6 +573,17 @@ class TestAsyncStreamExecution:
             return [item async for item in async_count_up(n=5)]
 
         assert asyncio.run(_collect()) == [0, 1, 2, 3, 4]
+
+    def test_none_does_not_end_stream(self) -> None:
+        @task
+        async def values() -> AsyncIterator[int | None]:
+            yield None
+            yield 1
+
+        async def _collect() -> list[int | None]:
+            return [item async for item in values()]
+
+        assert asyncio.run(_collect()) == [None, 1]
 
     def test_empty_stream(self) -> None:
         async def _collect() -> list[int]:
