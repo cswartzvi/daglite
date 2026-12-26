@@ -65,15 +65,20 @@ def task(
     is awaited or scheduled. A generator task returns a sync or async iterator
     whose first iteration starts the task.
 
-    Task streams expose yielded items through `Iterator[T]` or `AsyncIterator[T]`.
-    After a yield, sending a non-`None` value with `send()` or `asend()` closes
-    the stream and raises `TypeError`. The wrapper does not forward exceptions
-    into the producer or expose a generator's return value.
-
     Task hooks run where the task executes. Sessions with task subscribers also
     receive lifecycle events. Only task body failures trigger retries. If the
     final attempt fails, Daglite raises `TaskError` with the original exception
     as its cause.
+
+    Generator tasks should use `Iterator[T]` or `AsyncIterator[T]` as their return
+    annotation. Both decorator forms preserve the declared type, so `Generator`
+    or `AsyncGenerator` annotations may lead type checkers to accept operations
+    that task streams do not support.
+
+    After a yield, sending a non-`None` value with `send()` or `asend()` closes
+    the stream and raises `TypeError`. The wrapper does not forward exceptions
+    into the producer or expose a generator's return value.
+
 
     Args:
         func: Function to wrap. Omitting it returns a configured decorator.
