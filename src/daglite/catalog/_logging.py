@@ -7,7 +7,7 @@ import os
 import re
 import time
 from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -18,7 +18,9 @@ T = TypeVar("T")
 
 
 @contextmanager
-def instrument_context(logger: logging.Logger, label: str, verb: tuple[str, str]) -> Iterator[None]:
+def instrument_context(
+    logger: logging.Logger, label: str, verb: tuple[str, str]
+) -> Generator[None]:
     """Log the start, completion, or failure of one catalog operation."""
     start = time.perf_counter()
     logger.debug("%s %s", verb[0].capitalize(), label)

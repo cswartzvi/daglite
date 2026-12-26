@@ -36,10 +36,9 @@
 
 Before completing a task, run:
 
-- `uv run pytest --cov`
-- `uv run ruff check .`
-- `uv run ruff format --check .`
-- `uv run ty check`
+- `uv run nox -s test`
+- `uv run nox -s check`
+- `uv run nox -s lint`
 
 Resolve failures introduced by the changes.
 
