@@ -52,9 +52,13 @@ class Task(abc.ABC, Generic[P, R]):
     """
     Wraps a callable with shared task configuration and its original call signature.
 
-    In `Task[P, R]`, `P` describes the parameters and `R` is the result of
-    calling the task. For a coroutine function, the call returns a coroutine.
-    For a generator function, it returns a synchronous or asynchronous iterator.
+    In `Task[P, R]`, `P` describes the parameters and `R` is the result of calling
+    the task. For a coroutine function, the call returns a coroutine. For a generator
+    function, it returns a synchronous or asynchronous iterator.
+
+    Tasks are created through the [`task`][daglite.tasks.task] decorator, which validates
+    their configuration and selects the appropriate concrete implementation. Direct
+    instantiation of concrete task classes is unsupported.
 
     Attributes:
         func: Wrapped user function.
