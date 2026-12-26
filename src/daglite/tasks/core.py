@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from collections.abc import AsyncIterator
+from collections.abc import Callable
 from collections.abc import Coroutine
+from collections.abc import Generator
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import count
@@ -12,7 +15,7 @@ from typing import Any, ParamSpec, TypeVar
 from typing_extensions import override
 
 from daglite.cache.core import CACHE_MISS
-from daglite.tasks._base import BaseTask
+from daglite.tasks._base import Task
 from daglite.tasks._execution import TaskExecution
 from daglite.tasks._execution import task_execution
 
@@ -21,7 +24,7 @@ R = TypeVar("R")
 
 
 @dataclass(frozen=True)
-class SyncTask(BaseTask[P, R]):
+class SyncTask(Task[P, R]):
     """
     Wraps a synchronous function as a task.
 
@@ -39,7 +42,8 @@ class SyncTask(BaseTask[P, R]):
     def is_generator(self) -> bool:
         return False
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:  # noqa: D102
+    @override
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
         with task_execution(self, *args, **kwargs) as run, run.context:  # enter task context
             cached = run.start()
             if cached is not CACHE_MISS:
@@ -65,7 +69,7 @@ class SyncTask(BaseTask[P, R]):
 
 
 @dataclass(frozen=True)
-class AsyncTask(BaseTask[P, R]):
+class AsyncTask(Task[P, Coroutine[Any, Any, R]]):
     """
     Wraps a coroutine function as a task.
 
@@ -83,7 +87,8 @@ class AsyncTask(BaseTask[P, R]):
     def is_generator(self) -> bool:
         return False
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, R]:  # noqa: D102
+    @override
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, R]:
         return self._run(*args, **kwargs)
 
     async def _run(self, *args: Any, **kwargs: Any) -> R:
@@ -113,13 +118,15 @@ class AsyncTask(BaseTask[P, R]):
 
 
 @dataclass(frozen=True)
-class SyncTaskStream(BaseTask[P, R]):
+class SyncTaskStream(Task[P, Iterator[R]]):
     """
     Wraps a generator function as a task that starts on first iteration.
 
     The iterator restores the caller's context before each yield. Calling
     `close()` after a yield runs the generator's cleanup in the task context.
     """
+
+    func: Callable[P, Generator[R, None, None]]
 
     @property
     @override
@@ -131,7 +138,8 @@ class SyncTaskStream(BaseTask[P, R]):
     def is_generator(self) -> bool:
         return True
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Iterator[R]:  # noqa: D102
+    @override
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Iterator[R]:
         return self._stream(*args, **kwargs)
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
@@ -159,13 +167,15 @@ class SyncTaskStream(BaseTask[P, R]):
 
 
 @dataclass(frozen=True)
-class AsyncTaskStream(BaseTask[P, R]):
+class AsyncTaskStream(Task[P, AsyncIterator[R]]):
     """
     Wraps an async generator function as a task that starts on first async iteration.
 
     The async iterator restores the caller's context before each yield. Awaiting
     `aclose()` after a yield runs the generator's cleanup in the task context.
     """
+
+    func: Callable[P, AsyncGenerator[R, None]]
 
     @property
     @override
@@ -177,7 +187,8 @@ class AsyncTaskStream(BaseTask[P, R]):
     def is_generator(self) -> bool:
         return True
 
-    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> AsyncIterator[R]:  # noqa: D102
+    @override
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> AsyncIterator[R]:
         return self._stream(*args, **kwargs)
 
     async def _stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:

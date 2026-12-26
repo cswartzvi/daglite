@@ -44,13 +44,17 @@ def validate_task_name(name: str, func: Callable[..., Any]) -> None:
 
 
 P = ParamSpec("P")
-R = TypeVar("R")
+R = TypeVar("R", covariant=True)
 
 
 @dataclass(frozen=True)
-class BaseTask(abc.ABC, Generic[P, R]):
+class Task(abc.ABC, Generic[P, R]):
     """
-    Stores a task definition shared by all invocations of the wrapped function.
+    Wraps a callable with shared task configuration and its original call signature.
+
+    In `Task[P, R]`, `P` describes the parameters and `R` is the result of
+    calling the task. For a coroutine function, the call returns a coroutine.
+    For a generator function, it returns a synchronous or asynchronous iterator.
 
     Attributes:
         func: Wrapped user function.
@@ -65,7 +69,7 @@ class BaseTask(abc.ABC, Generic[P, R]):
         cache_hash_fn: Custom hash function for caching. Expects `(func, bound_args) -> str`.
     """
 
-    func: Callable[..., Any]
+    func: Callable[P, R]
     name: str
     description: str | None = None
     backend: str | None = None
@@ -77,6 +81,11 @@ class BaseTask(abc.ABC, Generic[P, R]):
     cache_store: CacheStore | str | None = None
     cache_ttl: int | None = None
     cache_hash_fn: CacheHashFn | None = None
+
+    # A docstring on __call__ can replace the user's docstring in editor hovers.
+    @abc.abstractmethod
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        raise NotImplementedError()
 
     @property
     @abc.abstractmethod
@@ -105,7 +114,7 @@ class BaseTask(abc.ABC, Generic[P, R]):
         object.__setattr__(self, "__doc__", self.func.__doc__)
 
     @property
-    def __wrapped__(self) -> Callable[..., Any]:
+    def __wrapped__(self) -> Callable[P, R]:
         """The original callable used by Python's inspection tools."""
         return self.func
 

@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import inspect
 import sys
-from collections.abc import AsyncIterator
 from collections.abc import Callable
-from collections.abc import Coroutine
-from collections.abc import Iterator
 from typing import Any, ParamSpec, Protocol, TypeVar, overload
 
 from daglite.cache import CacheStore
 from daglite.cache.core import CacheHashFn
+from daglite.tasks._base import Task
 from daglite.tasks._base import validate_task_name
 from daglite.tasks.core import AsyncTask
 from daglite.tasks.core import AsyncTaskStream
@@ -25,45 +23,11 @@ R = TypeVar("R")
 class _TaskDecorator(Protocol):
     """Type of the configured decorator returned by `task(...)`."""
 
-    @overload
-    def __call__(  # type: ignore[overload-overlap]
-        self, func: Callable[P, AsyncIterator[R]], /
-    ) -> AsyncTaskStream[P, R]: ...
-
-    @overload
-    def __call__(  # type: ignore[overload-overlap]
-        self, func: Callable[P, Iterator[R]], /
-    ) -> SyncTaskStream[P, R]: ...
-
-    @overload
-    def __call__(self, func: Callable[P, Coroutine[Any, Any, R]], /) -> AsyncTask[P, R]: ...
-
-    @overload
-    def __call__(self, func: Callable[P, R], /) -> SyncTask[P, R]: ...
-
-    def __call__(self, func: Any, /) -> Any: ...
+    def __call__(self, func: Callable[P, R], /) -> Task[P, R]: ...
 
 
 @overload
-def task(  # type: ignore[overload-overlap]
-    func: Callable[P, AsyncIterator[R]], /
-) -> AsyncTaskStream[P, R]: ...
-
-
-@overload
-def task(  # type: ignore[overload-overlap]
-    func: Callable[P, Iterator[R]], /
-) -> SyncTaskStream[P, R]: ...
-
-
-@overload
-def task(  # type: ignore[overload-overlap]
-    func: Callable[P, Coroutine[Any, Any, R]], /
-) -> AsyncTask[P, R]: ...
-
-
-@overload
-def task(func: Callable[P, R], /) -> SyncTask[P, R]: ...
+def task(func: Callable[P, R], /) -> Task[P, R]: ...
 
 
 @overload
@@ -82,7 +46,7 @@ def task(
 
 
 def task(
-    func: Any = None,
+    func: Callable[P, R] | None = None,
     *,
     name: str | None = None,
     description: str | None = None,
@@ -93,13 +57,14 @@ def task(
     cache_store: CacheStore | str | None = None,
     cache_ttl: int | None = None,
     cache_hash: CacheHashFn | None = None,
-) -> Any:
+) -> Task[P, R] | _TaskDecorator:
     """
     Wraps a function as a task using `@task` or `@task(...)`.
 
     A regular function runs on call. A coroutine task starts when its coroutine
     is awaited or scheduled. A generator task returns a sync or async iterator
-    whose first iteration starts the task.
+    whose first iteration starts the task. Stream annotations use `Iterator[T]`
+    or `AsyncIterator[T]` because the wrapper forwards only yielded items.
 
     Task hooks run where the task executes. Sessions with task subscribers also
     receive lifecycle events. Only task body failures trigger retries. If the
@@ -128,7 +93,7 @@ def task(
             source, falling back to the qualified name when source is unavailable.
 
     Returns:
-        A task wrapper for `func`, or a decorator when `func` is omitted. The
+        A `Task[P, R]` for `func`, or a decorator when `func` is omitted. The
         wrapper exposes the original function's signature as `.signature`.
 
     Raises:
@@ -137,14 +102,7 @@ def task(
             or a generator task requests caching, retries or a timeout.
     """
 
-    def decorator(
-        fn: Callable[..., Any],
-    ) -> (
-        SyncTask[Any, Any]
-        | AsyncTask[Any, Any]
-        | SyncTaskStream[Any, Any]
-        | AsyncTaskStream[Any, Any]
-    ):
+    def decorator(fn: Callable[..., Any]) -> Task[Any, Any]:
         if inspect.isclass(fn) or not callable(fn):
             raise TypeError("`@task` can only be applied to callable functions.")
 
@@ -152,7 +110,7 @@ def task(
         _description = description if description is not None else getattr(fn, "__doc__", "") or ""
         validate_task_name(_name, fn)
 
-        # Resolve task based on function type
+        cls: type[Task[..., Any]]
         is_sync_gen = inspect.isgeneratorfunction(fn)
         is_async_gen = inspect.isasyncgenfunction(fn)
         if is_sync_gen or is_async_gen:

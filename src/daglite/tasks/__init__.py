@@ -1,5 +1,6 @@
 """Task definitions and execution."""
 
+from daglite.tasks._base import Task
 from daglite.tasks.core import AsyncTask
 from daglite.tasks.core import AsyncTaskStream
 from daglite.tasks.core import SyncTask
@@ -12,6 +13,7 @@ __all__ = [
     "AsyncTaskStream",
     "SyncTask",
     "SyncTaskStream",
+    "Task",
     "TaskMetadata",
     "task",
 ]

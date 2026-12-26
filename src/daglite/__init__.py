@@ -8,6 +8,7 @@ from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
 from daglite.session import async_session
 from daglite.session import session
+from daglite.tasks import Task
 from daglite.tasks import task
 from daglite.workflows import workflow
 
@@ -19,5 +20,6 @@ __all__ = [
     "session",
     "settings",
     "task",
+    "Task",
     "workflow",
 ]

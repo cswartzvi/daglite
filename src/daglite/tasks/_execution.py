@@ -25,12 +25,14 @@ from daglite.plugins._events import TaskPublisher
 from daglite.plugins._lifecycle import FailureStage
 from daglite.plugins._lifecycle import TaskEvent
 from daglite.plugins._lifecycle import TaskPhase
-from daglite.tasks._base import BaseTask
+from daglite.tasks._base import Task
 from daglite.tasks.metadata import TaskMetadata
+
+# region Public
 
 
 @contextmanager
-def task_execution(task: BaseTask, /, *args: Any, **kwargs: Any) -> Generator[TaskExecution]:
+def task_execution(task: Task[..., Any], /, *args: Any, **kwargs: Any) -> Generator[TaskExecution]:
     """
     Prepares one invocation and reports failures, cancellation and early stream closure.
 
@@ -116,7 +118,7 @@ class TaskExecution:
         cache_key: Key computed during lookup and reused when storing a successful result.
     """
 
-    task: BaseTask[Any, Any]
+    task: Task[..., Any]
     context: TaskContext
     hook: HookRelay
     publisher: TaskPublisher | None

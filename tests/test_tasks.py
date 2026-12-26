@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import tempfile
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
@@ -11,6 +12,7 @@ from uuid import UUID
 
 import pytest
 
+from daglite import Task
 from daglite import map_tasks
 from daglite import session
 from daglite import task
@@ -49,6 +51,13 @@ from .examples.tasks import to_string
 
 class TestTaskInstanceTypes:
     """`@task` produces the correct concrete task type."""
+
+    @pytest.mark.parametrize("wrapped", [double, async_double, count_up, async_count_up])
+    def test_shared_task_interface(self, wrapped: object) -> None:
+        assert isinstance(wrapped, Task)
+        assert inspect.unwrap(wrapped) is wrapped.func
+        assert inspect.signature(wrapped) == wrapped.signature
+        assert wrapped.__doc__ == wrapped.func.__doc__
 
     def test_sync_unary(self) -> None:
         assert isinstance(double, SyncTask)
@@ -102,10 +111,12 @@ class TestTaskProperties:
 
     def test_custom_description(self) -> None:
         @task(description="A custom task")
-        def my_task() -> None:
-            pass
+        def my_task() -> int:
+            """Returns the meaning of life."""
+            return 42
 
         assert my_task.description == "A custom task"
+        assert my_task.__doc__ == "Returns the meaning of life."
 
 
 class TestResolveName:

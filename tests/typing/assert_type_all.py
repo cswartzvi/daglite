@@ -10,11 +10,14 @@ composition primitives.
 # mypy: disable-error-code="unused-coroutine"
 
 from collections.abc import AsyncIterator
+from collections.abc import Awaitable
 from collections.abc import Iterator
 from uuid import UUID
 
 from typing_extensions import assert_type
 
+from daglite import Task
+from daglite import task
 from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
 from daglite.plugins import CatalogEvent
@@ -40,6 +43,56 @@ from ..examples.workflows import named_sync_workflow
 from ..examples.workflows import sync_workflow
 
 # region Task assertions
+
+
+def test_task_callable_interface() -> None:
+    """Both decorator forms preserve the call signature and expose task metadata."""
+
+    @task
+    def answer() -> int:
+        return 42
+
+    @task(name="format_{value}")
+    def render(value: int, *, prefix: str = "") -> str:
+        return f"{prefix}{value}"
+
+    assert_type(answer, Task[[], int])
+    assert_type(answer(), int)
+    assert_type(render.name, str)
+    assert_type(render(value=42), str)
+    assert_type(render.__wrapped__(42, prefix="answer="), str)
+    assert_type(render.func(42), str)
+
+
+async def test_async_task_interface() -> None:
+    """A coroutine task satisfies an interface that accepts any awaitable result."""
+
+    @task(name="answer")
+    async def answer() -> int:
+        return 42
+
+    async def run(operation: Task[[], Awaitable[int]]) -> int:
+        return await operation()
+
+    assert_type(await run(answer), int)
+    assert_type(await answer.__wrapped__(), int)
+
+
+def test_configured_stream_types() -> None:
+    """Configured stream tasks retain their iterator types."""
+
+    @task()
+    def numbers() -> Iterator[int]:
+        yield 1
+
+    @task(name="async_numbers")
+    async def async_numbers() -> AsyncIterator[int]:
+        yield 1
+
+    assert_type(numbers, Task[[], Iterator[int]])
+    assert_type(async_numbers, Task[[], AsyncIterator[int]])
+    assert_type(numbers(), Iterator[int])
+    assert_type(async_numbers(), AsyncIterator[int])
 
 
 def test_sync_task_return_types() -> None:
