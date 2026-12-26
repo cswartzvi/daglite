@@ -10,12 +10,31 @@ import nox_uv
 nox.options.default_venv_backend = "uv"
 nox.options.sessions = ["test", "check", "lint"]
 
-PYTHON_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.14t"]
 
-
-@nox_uv.session(python=PYTHON_VERSIONS, uv_groups=["test"], uv_all_extras=True)
+# Register opt-in interpreters separately so `nox -s test` skips them.
+@nox.session(name="test-3.15t", python="3.15t", default=False)
+@nox.session(name="test-3.15", python="3.15", default=False)
+@nox.session(name="test-3.14t", python="3.14t", default=False)
+@nox.session(python=["3.11", "3.12", "3.13", "3.14"])
 def test(session: nox.Session) -> None:
-    """Run the test suite with branch coverage and optional pytest arguments."""
+    """Run the test suite with branch coverage (with optional arguments)."""
+    if session.venv_backend != "uv":
+        session.error("Test sessions require the uv backend.")
+
+    # Nox treats +gil as part of an executable name. Let uv select the build during sync.
+    python = session.python
+    if python in ("3.14", "3.15"):
+        python = f"{python}+gil"
+    session.run_install(
+        "uv",
+        "sync",
+        "--active",
+        "--locked",
+        "--no-default-groups",
+        "--group=test",
+        "--all-extras",
+        f"--python={python}",
+    )
     session.run(
         "python",
         "-m",
@@ -49,7 +68,7 @@ def lint_check(session: nox.Session) -> None:
 
 @nox_uv.session(name="pre-commit", uv_groups=["dev"], uv_all_extras=True)
 def pre_commit(session: nox.Session) -> None:
-    """Run the configured hooks on all files with optional pre-commit arguments."""
+    """Run the configured hooks on all files (with optional arguments)."""
     session.run("pre-commit", "run", "--all-files", *session.posargs)
 
 
