@@ -12,14 +12,23 @@ repos:
       - id: check-merge-conflict
       - id: mixed-line-ending
       - id: trailing-whitespace
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.12.1
+  - repo: local
     hooks:
       - id: ruff-check
-        args: [--fix]
+        name: ruff check
+        language: unsupported
+        entry: uv run --locked ruff check --force-exclude --fix
+        types_or: [python, pyi, jupyter]
+        require_serial: true
       - id: ruff-format
-  - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v1.5.0
-    hooks:
+        name: ruff format
+        language: unsupported
+        entry: uv run --locked ruff format --force-exclude
+        types_or: [python, pyi, jupyter]
+        require_serial: true
       - id: ty
-        args: [--all-extras]
+        name: ty
+        language: unsupported
+        entry: uv run --locked --all-extras ty check
+        pass_filenames: false
+        always_run: true
