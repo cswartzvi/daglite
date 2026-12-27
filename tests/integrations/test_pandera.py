@@ -62,7 +62,9 @@ class TestPanderaValidator:
         adapter = TypeAdapter(annotation | None)  # pyright: ignore
 
         assert adapter.validate_python(None) is None
-        assert adapter.validate_python(pd.DataFrame({"a": [1]})).equals(pd.DataFrame({"a": [1]}))
+        result = adapter.validate_python(pd.DataFrame({"a": [1]}))
+        assert result is not None
+        assert result.equals(pd.DataFrame({"a": [1]}))
 
     def test_validation_options(self, schema):
         df = pd.DataFrame({"a": [1, -1]})

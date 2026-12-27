@@ -62,10 +62,10 @@ def test(session: nox.Session) -> None:
     )
 
 
-@nox_uv.session(uv_groups=["type_check"], uv_all_extras=True)
+@nox_uv.session(uv_groups=["type_check", "test"], uv_all_extras=True)
 def check(session: nox.Session) -> None:
-    """Check the source package with ty."""
-    session.run("ty", "check", "src")
+    """Check the configured source and test paths with ty, or pass explicit paths."""
+    session.run("ty", "check", *session.posargs)
 
 
 @nox_uv.session(uv_only_groups=["lint"])

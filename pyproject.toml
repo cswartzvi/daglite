@@ -221,7 +221,16 @@ where = ["src"]
 [tool.setuptools.package-data]
 "daglite" = ["py.typed", "logging/logging.json"]
 
-# --- tool.ty ---  # currently only used in CI for type checking
+# --- tool.ty ---
+
+[tool.ty.src]
+include = ["src", "tests"]
+# Check shared typing contracts and ty's own fixtures.
+exclude = [
+    "tests/typing/assert_type_*.py",
+    "!tests/typing/assert_type_all.py",
+    "!tests/typing/assert_type_ty.py",
+]
 
 [tool.ty.rules]
 unused-ignore-comment = "error"

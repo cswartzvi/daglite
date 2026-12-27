@@ -27,11 +27,10 @@ from .examples.tasks import fail_on_three
 CapturedMeta = dict  # {name, map_index, parent_id}
 
 
-def _capture() -> CapturedMeta | None:
+def _capture() -> CapturedMeta:
     """Snapshot the active TaskContext metadata inside a running task."""
     ctx = TaskContext.get()
-    if ctx is None:
-        return None
+    assert ctx is not None
     m = ctx.metadata
     return {"name": m.name, "map_index": m.map_index, "parent_id": m.parent_id}
 
@@ -303,11 +302,11 @@ class TestAutoWrapping:
 
     def test_map_tasks_rejects_non_callable(self) -> None:
         with pytest.raises(TypeError, match="expects a callable"):
-            map_tasks(42, [1, 2])  # type: ignore[arg-type]
+            map_tasks(42, [1, 2])  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
 
     def test_gather_tasks_rejects_non_callable(self) -> None:
         with pytest.raises(TypeError, match="expects a callable"):
-            asyncio.run(gather_tasks(42, [1, 2]))  # type: ignore[arg-type]
+            asyncio.run(gather_tasks(42, [1, 2]))  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
 
 
 # region Map index
@@ -321,7 +320,7 @@ class TestMapIndex:
 
         @task(name="sq")
         def sq(x: int) -> int:
-            captured.append(_capture())  # type: ignore[arg-type]
+            captured.append(_capture())
             return x * x
 
         with session():
@@ -336,7 +335,7 @@ class TestMapIndex:
 
         @task(name="inc")
         def inc(x: int) -> int:
-            captured.append(_capture())  # type: ignore[arg-type]
+            captured.append(_capture())
             return x + 1
 
         with session():
@@ -351,7 +350,7 @@ class TestMapIndex:
 
         @task(name="item-{map_index}")
         def item(x: int) -> int:
-            captured.append(_capture())  # type: ignore[arg-type]
+            captured.append(_capture())
             return x
 
         with session():
@@ -365,7 +364,7 @@ class TestMapIndex:
 
         @task(name="asq")
         async def asq(x: int) -> int:
-            captured.append(_capture())  # type: ignore[arg-type]
+            captured.append(_capture())
             return x * x
 
         async def _run() -> list[int]:

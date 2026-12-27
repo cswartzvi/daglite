@@ -72,7 +72,13 @@ ruff format src tests
 # Lint code
 ruff check src tests
 
-# Type checking
+# Check src and tests with ty using the same paths as pre-commit
+uv run nox -s check
+
+# Limit a local check to specific paths
+uv run nox -s check -- src tests/test_composers.py
+
+# Additional type checkers
 mypy src
 pyright src
 ```
