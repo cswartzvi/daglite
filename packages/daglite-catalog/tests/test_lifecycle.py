@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Annotated
 
 import pytest
+from pydantic import StringConstraints
 from pydantic import ValidationError
 
 from daglite.catalog import Catalog
@@ -16,6 +19,50 @@ from daglite.catalog import subcatalog_field
 
 
 class TestValidation:
+    def test_cached_strings_must_not_need_normalization(self):
+        writes = []
+
+        class Data(Catalog):
+            Label = Annotated[str, StringConstraints(strip_whitespace=True)]
+            labels: dict[str, list[Label]] = catalog_field(writer=lambda v, ctx: writes.append(v))
+
+        data = Data.load()
+        data.labels = {"a": [" one "]}
+        cached = data.labels
+        assert cached == {"a": ["one"]}
+
+        cached["a"].append(" two ")
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert writes == []
+        assert data.labels is cached
+        assert cached["a"] == ["one", " two "]
+
+        data.labels = cached
+        data.save()
+        assert writes == [{"a": ["one", "two"]}]
+
+    def test_equal_numeric_values_still_require_coercion(self):
+        class Data(Catalog):
+            values: list[float] = catalog_field(reader=lambda ctx: [1])
+
+        data = Data.load()
+        assert type(data.values[0]) is float
+        data.values.append(2)
+        with pytest.raises(ValueError, match="cached value"):
+            data.validate()
+        assert type(data.values[1]) is int
+
+    def test_cached_iterable_is_not_consumed_by_validation(self):
+        class Data(Catalog):
+            values: Iterable[int] = catalog_field(reader=lambda ctx: iter([1, 2]))
+
+        data = Data.load()
+        cached = data.values
+        data.validate()
+        assert data.values is cached
+        assert list(cached) == [1, 2]
+
     def test_cached_mutation_is_rejected_without_replacing_value(self):
         class Data(Catalog):
             values: list[int] = catalog_field(reader=lambda ctx: [1])

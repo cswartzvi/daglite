@@ -19,6 +19,7 @@ from daglite.catalog._context import CatalogContext
 from daglite.catalog._field import BaseFieldSentinel
 from daglite.catalog._field import CatalogFieldInfo
 from daglite.catalog._validation import make_type_adapter
+from daglite.catalog._validation import validate_cached
 from daglite.catalog._validator import VALIDATOR_META_ATTR
 from daglite.catalog._validator import CatalogValidatorInfo
 
@@ -339,7 +340,7 @@ class Catalog:
             checked.add(name)
             attr = getattr(type(self), name)
             value = attr._get_value(self, mark_accessed=False)
-            attr.adapter.validate_python(value, strict=True)
+            validate_cached(attr.adapter, value)
             for validator in self.__catalog_validators__.get(name, []):
                 for dependency in validator.requires:
                     check(dependency)

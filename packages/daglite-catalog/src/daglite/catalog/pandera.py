@@ -6,8 +6,11 @@ from typing import Any, final
 
 from pydantic import GetCoreSchemaHandler
 from pydantic import InstanceOf
+from pydantic import ValidationInfo
 from pydantic_core import CoreSchema
 from pydantic_core import core_schema
+
+from daglite.catalog._validation import CachedValidation
 
 try:
     from pandera.api.dataframe.container import DataFrameSchema
@@ -34,9 +37,10 @@ class PanderaValidator:
     The schema must match the annotated dataframe's backend. For Polars LazyFrames, Pandera
     checks the schema by default. The `lazy` option controls error aggregation.
 
-    Validation returns Pandera's result, including any coercion or filtering configured on the
-    schema. The adapter translates Pandera validation failures to `ValueError` for Pydantic.
-    Other exceptions propagate unchanged.
+    Reads and assignments apply the schema's coercion and filtering. When a catalog rechecks
+    a cached frame, it disables `inplace` and rejects changes to the frame. For Polars
+    LazyFrames, the catalog compares schemas without collecting rows. The adapter translates
+    Pandera validation failures to `ValueError` for Pydantic. Other exceptions propagate unchanged.
 
     This adapter validates Python objects. It does not define JSON input, JSON serialization,
     or JSON schema generation for native dataframes.
@@ -83,16 +87,63 @@ class PanderaValidator:
         source_type: Any,
         handler: GetCoreSchemaHandler,
     ) -> CoreSchema:
-        return core_schema.no_info_after_validator_function(
+        return core_schema.with_info_after_validator_function(
             self._validate,
             handler(InstanceOf[source_type]),
         )
 
-    def _validate(self, value: Any) -> Any:
+    def _validate(self, value: Any, info: ValidationInfo) -> Any:
         """Validates while translating only Pandera validation failures for Pydantic."""
+        cached = isinstance(info.context, CachedValidation)
+        options = self._validate_kwargs
+        if cached and options.get("inplace"):
+            options = {**options, "inplace": False}
         try:
-            return self._schema.validate(value, **self._validate_kwargs)
+            result = self._schema.validate(value, **options)
         except SchemaErrors as exc:
             raise ValueError("\n".join(str(error) for error in exc.schema_errors)) from exc
         except SchemaError as exc:
             raise ValueError(str(exc)) from exc
+
+        if not cached:
+            return result
+        if not _same_frame(value, result):
+            raise ValueError("Pandera validation would change a cached dataframe.")
+        return value
+
+
+def _same_frame(original: Any, checked: Any) -> bool:
+    """Compare eager frames by content and lazy frames by schema without collecting rows."""
+    if original is checked:
+        return True
+    if hasattr(type(original), "collect_schema"):
+        return _same_polars_frame(original, checked)
+    # pandas equality ignores changes to index and column label dtypes.
+    for left, right in zip(original.axes, checked.axes):
+        if not left.identical(right):
+            return False
+        if hasattr(left, "dtypes") and not left.dtypes.equals(right.dtypes):
+            return False  # MultiIndex levels
+    return original.equals(checked)
+
+
+def _same_polars_frame(original: Any, checked: Any) -> bool:
+    """Check dtypes separately because Polars can consider distinct numeric dtypes equal."""
+    from polars import LazyFrame
+    from polars import Object
+
+    schema = original.collect_schema()
+    if schema != checked.collect_schema():
+        return False
+    if isinstance(original, LazyFrame):
+        return True
+    if Object not in schema.values():
+        return original.equals(checked)
+    # Polars reports even unchanged Object columns as unequal. Compare references
+    # so revalidation doesn't invoke arbitrary Python equality methods.
+    return original.height == checked.height and all(
+        all(a is b for a, b in zip(original[name], checked[name]))
+        if dtype == Object
+        else original[name].equals(checked[name])
+        for name, dtype in schema.items()
+    )

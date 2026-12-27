@@ -24,6 +24,7 @@ from daglite.catalog._context import is_absolute_path
 from daglite.catalog._logging import display_path as _display_path
 from daglite.catalog._logging import instrument_context
 from daglite.catalog._validation import make_type_adapter
+from daglite.catalog._validation import validate_cached
 from daglite.catalog.fields._partition import PartitionField
 from daglite.catalog.fields._partition import fsspec_abspath
 from daglite.catalog.fields._partition import fsspec_glob
@@ -510,7 +511,7 @@ class PartitionMap(MutableMapping[K, T], Generic[T, K]):
                 self[key]
         if self._value_adapter is not None:
             for value in self._cache.values():
-                self._value_adapter.validate_python(value, strict=True)
+                validate_cached(self._value_adapter, value)
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source_type: Any, handler: Any) -> Any:

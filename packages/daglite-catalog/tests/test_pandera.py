@@ -17,7 +17,9 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError
 
 from daglite.catalog import Catalog
+from daglite.catalog import PartitionMap
 from daglite.catalog import catalog_field
+from daglite.catalog import partition_field
 from daglite.catalog.pandera import PanderaValidator
 
 
@@ -63,6 +65,147 @@ class TestPanderaValidator:
         data.frame.loc[0, "a"] = 2
         data.save()
         assert writes[0].equals(pd.DataFrame({"a": [2]}))
+
+    def test_cached_frame_must_not_need_filtering(self):
+        schema = pa.DataFrameSchema({"a": pa.Column(int)}, strict="filter")
+        writes = []
+
+        class Data(Catalog):
+            Frame = Annotated[pd.DataFrame, PanderaValidator(schema)]
+            first: int = catalog_field(writer=lambda value, ctx: writes.append(value))
+            frame: Frame = catalog_field(
+                reader=lambda ctx: pd.DataFrame({"a": [1], "extra": [2]}),
+                writer=lambda frame, ctx: writes.append(frame),
+            )
+
+        data = Data.load()
+        data.first = 1
+        cached = data.frame
+        assert list(cached.columns) == ["a"]
+
+        cached["extra"] = 2
+        with pytest.raises(ValidationError):
+            data.validate()
+        with pytest.raises(ValidationError):
+            data.save()
+        assert not writes
+        assert data.frame is cached
+        assert list(cached.columns) == ["a", "extra"]
+
+        del cached["extra"]
+        data.save()
+        assert len(writes) == 2
+        assert writes[0] == 1
+        assert writes[1] is cached
+
+    @pytest.mark.parametrize("inplace", [False, True])
+    def test_cached_partition_must_not_need_coercion(self, tmp_path, inplace):
+        schema = pa.DataFrameSchema({"a": pa.Column(int, coerce=True)})
+        writes = []
+
+        class Data(Catalog):
+            Frame = Annotated[pd.DataFrame, PanderaValidator(schema, inplace=inplace)]
+            parts: PartitionMap[Frame] = partition_field(
+                "{base}/*.csv",
+                reader=lambda path: pd.DataFrame({"a": ["1"]}),
+                writer=lambda frame, path: writes.append(frame),
+            )
+
+        (tmp_path / "part.csv").touch()
+        data = Data.load({"base": str(tmp_path)})
+        cached = data.parts["part.csv"]
+        assert cached["a"].tolist() == [1]
+
+        cached["a"] = ["2"]
+        destination = {"base": str(tmp_path / "export")}
+        with pytest.raises(ValidationError):
+            data.parts.validate()
+        with pytest.raises(ValidationError):
+            data.save_to(destination)
+        assert not writes
+        assert data.parts["part.csv"] is cached
+        assert cached["a"].tolist() == ["2"]
+
+        cached["a"] = [2]
+        data.save_to(destination)
+        assert len(writes) == 1
+        assert writes[0] is cached
+
+    @pytest.mark.parametrize(
+        ("index", "rule"),
+        [
+            (pd.Index([1.0]), pa.Index(int, coerce=True)),
+            (
+                pd.MultiIndex.from_tuples([(1.0, 2.0)], names=["x", "y"]),
+                pa.MultiIndex([pa.Index(int, name="x"), pa.Index(int, name="y")], coerce=True),
+            ),
+        ],
+    )
+    def test_cached_frame_rejects_index_coercion(self, index, rule):
+        schema = pa.DataFrameSchema({"a": pa.Column(int)}, index=rule)
+
+        class Data(Catalog):
+            Frame = Annotated[pd.DataFrame, PanderaValidator(schema)]
+            frame: Frame = catalog_field(reader=lambda ctx: pd.DataFrame({"a": [1]}, index=index))
+
+        data = Data.load()
+        data.validate()
+        data.frame.index = index
+        with pytest.raises(ValidationError, match="cached dataframe"):
+            data.validate()
+        assert data.frame.index.get_level_values(0).dtype == float
+
+    def test_cached_polars_frame_rejects_dtype_change(self):
+        pl = pytest.importorskip("polars")
+        pa_polars = pytest.importorskip("pandera.polars")
+        schema = pa_polars.DataFrameSchema({"a": pa_polars.Column(pl.Int64, coerce=True)})
+
+        class Data(Catalog):
+            Frame = Annotated[pl.DataFrame, PanderaValidator(schema)]
+            frame: Frame = catalog_field(writer=lambda frame, ctx: pytest.fail("unexpected write"))
+
+        data = Data.load()
+        data.frame = pl.DataFrame({"a": ["1"]})
+        assert data.frame.schema["a"] == pl.Int64
+        data.validate()
+        data.frame.replace_column(0, pl.Series("a", [1.0]))
+        with pytest.raises(ValidationError, match="cached dataframe"):
+            data.save()
+        assert data.frame.schema["a"] == pl.Float64
+
+    def test_cached_polars_frame_accepts_unchanged_object_column(self):
+        pl = pytest.importorskip("polars")
+        pa_polars = pytest.importorskip("pandera.polars")
+        value = object()
+        frame = pl.DataFrame({"a": [1], "b": pl.Series("b", [value], dtype=pl.Object)})
+
+        class Data(Catalog):
+            Frame = Annotated[pl.DataFrame, PanderaValidator(pa_polars.DataFrameSchema())]
+            rows: Frame = catalog_field(reader=lambda ctx: frame)
+
+        data = Data.load()
+        data.validate()
+        assert data.rows["b"][0] is value
+
+    @pytest.mark.parametrize("coerce", [False, True])
+    def test_cached_polars_lazyframe_does_not_collect_rows(self, coerce):
+        pl = pytest.importorskip("polars")
+        pa_polars = pytest.importorskip("pandera.polars")
+        schema = pa_polars.DataFrameSchema({"a": pa_polars.Column(pl.Int64, coerce=coerce)})
+        source = pl.LazyFrame({"a": ["1"] if coerce else [1]})
+        lazy = source.map_batches(
+            lambda batch: pytest.fail("unexpected collection"), schema=source.collect_schema()
+        )
+
+        class Data(Catalog):
+            Frame = Annotated[pl.LazyFrame, PanderaValidator(schema)]
+            frame: Frame = catalog_field(reader=lambda ctx: lazy)
+
+        data = Data.load()
+        cached = data.frame
+        assert cached.collect_schema()["a"] == pl.Int64
+        data.validate()
+        assert data.frame is cached
 
     def test_native_dataframe_accepted(self, schema):
         annotation = Annotated[pd.DataFrame, PanderaValidator(schema)]
