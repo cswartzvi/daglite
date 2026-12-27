@@ -1573,10 +1573,10 @@
 </tr>
 </tbody>
 </table>
-<p>The catalog uses Pydantic for validation. A workflow-only install runs without it.
-Both catalog installations use the same <code>daglite.catalog</code> and <code>daglite.integrations</code>
-imports and preserve the <code>daglite.catalog</code> logger prefix. If you previously installed
-Pydantic alongside <code>daglite</code> to use catalogs, install <code>daglite[catalog]</code> now.</p>
+<p>The catalog requires Pydantic for field validation. A workflow-only install runs without it.
+Both catalog installations use the same <code>daglite.catalog</code> imports and logger prefix.
+If you previously installed Pydantic alongside <code>daglite</code> to use catalogs,
+install <code>daglite[catalog]</code> now.</p>
 <p>For Pandera validation in workflows, install <code>daglite[catalog,pandera,pandas]</code>
 or <code>daglite[catalog,pandera,polars]</code> for your dataframe backend.</p>
 <h2 id="try-the-workspace-before-release">Try the workspace before release<a class="headerlink" href="#try-the-workspace-before-release" title="Permanent link">&para;</a></h2>

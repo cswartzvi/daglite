@@ -736,6 +736,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#migrating-experimental-validation-helpers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating experimental validation helpers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1571,6 +1582,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#migrating-experimental-validation-helpers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrating experimental validation helpers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1634,7 +1656,7 @@ to try the local packages before release.</p>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">Catalog</span><span class="p">,</span> <span class="n">file_field</span>
 </span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.catalog.formats.pandas</span><span class="w"> </span><span class="kn">import</span> <span class="n">pandas_csv</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.integrations.pandera</span><span class="w"> </span><span class="kn">import</span> <span class="n">PanderaValidator</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.catalog.integrations.pandera</span><span class="w"> </span><span class="kn">import</span> <span class="n">PanderaValidator</span>
 </span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>
 </span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>
 </span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="k">class</span><span class="w"> </span><span class="nc">ReadingSchema</span><span class="p">(</span><span class="n">pa</span><span class="o">.</span><span class="n">DataFrameModel</span><span class="p">):</span>
@@ -1654,7 +1676,7 @@ to try the local packages before release.</p>
 </span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
 </span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>
 </span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">Catalog</span><span class="p">,</span> <span class="n">file_field</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.integrations.pandera</span><span class="w"> </span><span class="kn">import</span> <span class="n">PanderaValidator</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="kn">from</span><span class="w"> </span><span class="nn">daglite.catalog.integrations.pandera</span><span class="w"> </span><span class="kn">import</span> <span class="n">PanderaValidator</span>
 </span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>
 </span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>
 </span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">schema</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">DataFrameSchema</span><span class="p">({</span><span class="s2">"reading"</span><span class="p">:</span> <span class="n">pa</span><span class="o">.</span><span class="n">Column</span><span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="n">pa</span><span class="o">.</span><span class="n">Check</span><span class="o">.</span><span class="n">ge</span><span class="p">(</span><span class="mi">0</span><span class="p">))})</span>
@@ -1664,6 +1686,14 @@ to try the local packages before release.</p>
 </span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="k">class</span><span class="w"> </span><span class="nc">PolarsReadingFiles</span><span class="p">(</span><span class="n">Catalog</span><span class="p">):</span>
 </span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>    <span class="n">readings</span><span class="p">:</span> <span class="n">Readings</span> <span class="o">=</span> <span class="n">file_field</span><span class="p">(</span><span class="s2">"</span><span class="si">{root}</span><span class="s2">/readings.csv"</span><span class="p">,</span> <span class="n">reader</span><span class="o">=</span><span class="n">pl</span><span class="o">.</span><span class="n">read_csv</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"read"</span><span class="p">)</span>
 </span></code></pre></div>
+<h2 id="migrating-experimental-validation-helpers">Migrating experimental validation helpers<a class="headerlink" href="#migrating-experimental-validation-helpers" title="Permanent link">&para;</a></h2>
+<p>If you used the experimental helpers in an earlier checkout, import <code>PanderaValidator</code> as shown above.
+The old import paths have no aliases. Pydantic still validates catalog fields automatically.</p>
+<ul>
+<li>For the former call-validation preset, use <code>@pydantic.validate_call(config=pydantic.ConfigDict(arbitrary_types_allowed=True), validate_return=True)</code>.</li>
+<li>For standalone Pandera validation, use <code>schema.validate(df)</code> or <code>df.pipe(schema.validate)</code>.</li>
+<li>If you used <code>to_polars_schema</code>, define a <code>pl.Schema</code> explicitly. The catalog no longer converts Pandera schemas to Polars schemas.</li>
+</ul>
 
 
 
