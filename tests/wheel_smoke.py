@@ -1,11 +1,12 @@
 """Check the installed wheels outside the checkout's import path via Nox."""
 
+import json
 import sys
 from importlib.metadata import distribution
 from importlib.util import find_spec
 
 
-def check_install(variant: str) -> None:
+def check_install(variant: str, catalog_uri: str) -> None:
     """Exercise the public imports for a single isolated installation."""
     if variant == "catalog":
         assert find_spec("daglite.tasks") is None
@@ -25,6 +26,11 @@ def check_install(variant: str) -> None:
         assert find_spec("pydantic") is None
         return
 
+    catalog = distribution("daglite-catalog")
+    origin = catalog.read_text("direct_url.json")
+    installed_from = json.loads(origin)["url"] if origin else "a package index"
+    assert installed_from == catalog_uri, f"Expected {catalog_uri}, installed from {installed_from}"
+
     from daglite.catalog import Catalog
     from daglite.catalog import catalog_field
     from daglite.integrations.pydantic import validate
@@ -41,10 +47,10 @@ def check_install(variant: str) -> None:
 
     if variant == "both":
         core_files = distribution("daglite").files
-        catalog_files = distribution("daglite-catalog").files
+        catalog_files = catalog.files
         assert core_files and catalog_files
         assert set(core_files).isdisjoint(catalog_files)
 
 
 if __name__ == "__main__":
-    check_install(sys.argv[1])
+    check_install(sys.argv[1], sys.argv[2])

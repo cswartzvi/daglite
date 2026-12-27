@@ -73,24 +73,32 @@ def wheels(session: nox.Session) -> None:
         session.run("uv", "build", "--wheel", "--all-packages", "--out-dir", output)
         core = next(output.glob("daglite-*.whl"))
         catalog = next(output.glob("daglite_catalog-*.whl"))
-        for name, requirement in (
-            ("core", core),
-            ("catalog", catalog),
-            ("both", f"daglite[catalog] @ {core.as_uri()}"),
+
+        # Pin the local wheel while letting the extra introduce the catalog dependency.
+        (output / "constraints.txt").write_text(
+            f"daglite-catalog @ {catalog.as_uri()}\n", encoding="utf-8"
+        )
+        combined = output / "combined.txt"
+        combined.write_text(
+            f"-c constraints.txt\ndaglite[catalog] @ {core.as_uri()}\n", encoding="utf-8"
+        )
+        for name, option, requirement in (
+            ("core", "--with", core),
+            ("catalog", "--with", catalog),
+            ("both", "--with-requirements", combined),
         ):
             session.run(
                 "uv",
                 "run",
                 "--isolated",
                 "--no-project",
-                "--find-links",
-                output,
-                "--with",
+                option,
                 requirement,
                 "python",
                 "-I",
                 "tests/wheel_smoke.py",
                 name,
+                catalog.as_uri(),
             )
 
 
