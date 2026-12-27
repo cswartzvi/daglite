@@ -1478,7 +1478,8 @@
 
 
 <h1 id="migrating-datasets-to-catalogs">Migrating datasets to catalogs<a class="headerlink" href="#migrating-datasets-to-catalogs" title="Permanent link">&para;</a></h1>
-<p>If you’re upgrading from Daglite <code>0.9.0b6</code>, install <code>daglite[catalog]</code> and declare your inputs and outputs as typed catalog fields. Load the catalog with the paths or template parameters for the current run. Read an input by accessing its field, and persist an output by assigning to its field and calling <code>save()</code>.</p>
+<p>If you’re upgrading a workflow from Daglite <code>0.9.0b6</code>, install <code>daglite[catalog]</code> to get both packages. For data access alone, install <code>daglite-catalog</code>. See <a href="../../getting-started/installation/">Installation</a> for commands to try the split from a source checkout.</p>
+<p>Declare inputs and outputs as typed catalog fields. Load the catalog with the paths or template parameters for the current run. Read an input by accessing its field, and persist an output by assigning to its field and calling <code>save()</code>.</p>
 <table>
 <thead>
 <tr>
