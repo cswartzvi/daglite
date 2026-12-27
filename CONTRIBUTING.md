@@ -85,8 +85,12 @@ required by the workflow extras before releasing the corresponding Daglite versi
 ### Code Quality
 
 ```bash
-# Check both packages with ty
+# Check source and tests for both packages with ty, as pre-commit does
 uv run nox -s check
+
+# Limit a local check to specific paths
+uv run nox -s check -- src tests/test_composers.py
+uv run nox -s check -- packages/daglite-catalog
 
 # Check Ruff lint and formatting without editing files
 uv run nox -s lint-check

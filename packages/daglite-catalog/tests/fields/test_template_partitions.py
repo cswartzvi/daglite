@@ -340,7 +340,7 @@ class TestTemplatePartitions:
         pd.testing.assert_frame_equal(data.parts["A"], pd.DataFrame({"value": [1]}))
         data.parts["B"] = pd.DataFrame({"value": [2]})
         with pytest.raises(ValidationError):
-            data.parts["C"] = "bad"
+            data.parts["C"] = "bad"  # ty: ignore[invalid-assignment]
         data.save()
         pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "B.csv"), pd.DataFrame({"value": [2]}))
 

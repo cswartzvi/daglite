@@ -95,10 +95,10 @@ def wheels(session: nox.Session) -> None:
             )
 
 
-@nox_uv.session(uv_groups=["type_check"], uv_all_packages=True, uv_all_extras=True)
+@nox_uv.session(uv_groups=["type_check", "test"], uv_all_packages=True, uv_all_extras=True)
 def check(session: nox.Session) -> None:
-    """Check both source packages with ty."""
-    session.run("ty", "check", "src", "packages/daglite-catalog/src")
+    """Check the configured source and test paths with ty, or pass explicit paths."""
+    session.run("ty", "check", *session.posargs)
 
 
 @nox_uv.session(uv_only_groups=["lint"])
