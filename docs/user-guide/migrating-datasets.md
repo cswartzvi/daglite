@@ -1,6 +1,8 @@
 # Migrating datasets to catalogs
 
-If you’re upgrading from Daglite `0.9.0b6`, install `daglite[catalog]` and declare your inputs and outputs as typed catalog fields. Load the catalog with the paths or template parameters for the current run. Read an input by accessing its field, and persist an output by assigning to its field and calling `save()`.
+If you’re upgrading a workflow from Daglite `0.9.0b6`, install `daglite[catalog]` to get both packages. For data access alone, install `daglite-catalog`. See [Installation](../getting-started/installation.md) for commands to try the split from a source checkout.
+
+Declare inputs and outputs as typed catalog fields. Load the catalog with the paths or template parameters for the current run. Read an input by accessing its field, and persist an output by assigning to its field and calling `save()`.
 
 | In `0.9.0b6` | In the catalog API |
 | --- | --- |

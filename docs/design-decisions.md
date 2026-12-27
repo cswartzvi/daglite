@@ -14,11 +14,19 @@ Start with typed catalogs that can read and write through ordinary paths and cus
 
 The eager beta's worker dataset queue could acknowledge a request before the writer failed. Task-associated saving also skipped the write when a task returned from cache. Explicit catalog saves give the caller a place to handle errors and let the same workflow persist a cached result. The coordinator is the default owner. Workers can persist disjoint partitions when the application can guarantee their ownership.
 
+## Ship the catalog independently
+
+Catalogs already have their own context, validation, and standard Python logging. Keeping the catalog and its data integrations in `packages/daglite-catalog` lets a script read and validate files without installing the workflow runtime. Both distributions depend directly on `fsspec`, which supports catalog partitions and the workflow cache.
+
+Keep `daglite` at the workspace root so existing checkouts, editable installs, and CLI builds keep their entry point. The two packages share development tools and a lockfile. Each builds its own wheel and can be versioned separately. The only dependency between them is optional and points from Daglite's extras to the catalog. A plugin registration step would add setup to ordinary Python use without helping the workflow runtime, which already accepts catalog values as task inputs.
+
+The catalog wheel owns the `daglite.catalog` subtree and leaves `daglite/__init__.py` to the workflow wheel. Either distribution can be uninstalled without removing files owned by the other.
+
 ## Require Pydantic for users of the catalog
 
-Pydantic is optional for Daglite and required for the catalog. `daglite[catalog]` installs supported Pydantic v2. A base install can run workflows, tasks, and parallel work without it. Importing the catalog with a missing or incompatible dependency fails with instructions to install the extra.
+`daglite-catalog` requires `pydantic>=2.12,<3`. A base Daglite install can run workflows, tasks, and parallel work without it. Users who previously installed Pydantic manually alongside Daglite need to install `daglite[catalog]` to get the catalog modules.
 
-Use Pydantic for annotation-based parsing and coercion, strict revalidation, and `Annotated` Pandera schemas. A single validation engine gives catalogs consistent behavior across environments. There is no runtime setting, discovery mechanism, or silent fallback. If a second engine becomes useful, make the choice explicit and define its behavior before introducing it.
+Use Pydantic for annotation-based parsing, coercion, and strict revalidation. A single validation engine gives catalogs consistent behavior across environments. The only public integration, `daglite.catalog.pandera.PanderaValidator`, adds Pandera schema checks to `Annotated` fields while preserving the native dataframe type. Applications can use Pydantic and Pandera directly for validation outside catalogs.
 
 ## Separate notification, policy, and logging
 

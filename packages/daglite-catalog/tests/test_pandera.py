@@ -1,7 +1,9 @@
-"""Tests for daglite.integrations.pandera."""
+"""Tests for Pandera validation of catalog fields."""
 
 from __future__ import annotations
 
+import sys
+from importlib import import_module
 from typing import Annotated
 
 import pandas as pd
@@ -14,18 +16,53 @@ from pydantic import BeforeValidator
 from pydantic import TypeAdapter
 from pydantic import ValidationError
 
-from daglite.integrations.pandera import PanderaValidator
-from daglite.integrations.pandera import validate
+from daglite.catalog import Catalog
+from daglite.catalog import catalog_field
+from daglite.catalog.pandera import PanderaValidator
 
 
 class NativeSchema(pa.DataFrameModel):
     a: Series[int] = pa.Field(ge=0, le=10)
 
 
+def test_missing_pandera_submodule_preserves_original_error(monkeypatch):
+    module = "daglite.catalog.pandera"
+    missing = "pandera.api.dataframe.container"
+    monkeypatch.delitem(sys.modules, module)
+    monkeypatch.setitem(sys.modules, missing, None)
+
+    with pytest.raises(ModuleNotFoundError) as error:
+        import_module(module)
+    assert error.value.name == missing
+
+
 class TestPanderaValidator:
     @pytest.fixture(params=[NativeSchema, NativeSchema.to_schema()], ids=["model", "schema"])
     def schema(self, request):
         return request.param
+
+    def test_catalog_revalidates_mutated_frame_before_saving(self):
+        writes = []
+
+        class Data(Catalog):
+            frame: Annotated[pd.DataFrame, PanderaValidator(NativeSchema)] = catalog_field(
+                reader=lambda ctx: ctx["frame"],
+                writer=lambda frame, ctx: writes.append(frame),
+            )
+
+        invalid = Data.load({"frame": pd.DataFrame({"a": [-1]})})
+        with pytest.raises(ValidationError, match="greater_than_or_equal_to"):
+            _ = invalid.frame
+
+        data = Data.load({"frame": pd.DataFrame({"a": [1]})})
+        data.frame.loc[0, "a"] = -1
+        with pytest.raises(ValidationError, match="greater_than_or_equal_to"):
+            data.save()
+        assert not writes
+
+        data.frame.loc[0, "a"] = 2
+        data.save()
+        assert writes[0].equals(pd.DataFrame({"a": [2]}))
 
     def test_native_dataframe_accepted(self, schema):
         annotation = Annotated[pd.DataFrame, PanderaValidator(schema)]
@@ -139,6 +176,22 @@ class TestPanderaValidator:
         with pytest.raises(ValidationError):
             adapter.validate_python(pl.DataFrame({"a": [-1]}))
 
+    def test_polars_lazyframe_checks_schema(self):
+        pytest.importorskip("polars")
+        import pandera.polars as pandera
+        import polars as pl
+
+        schema = pandera.DataFrameSchema({"a": pandera.Column(int, pandera.Check.ge(0))})
+
+        class Payload(BaseModel):
+            frame: Annotated[pl.LazyFrame, PanderaValidator(schema)]
+
+        # Pandera checks the schema alone by default for lazy frames.
+        df = pl.DataFrame({"a": [-1]})
+        assert Payload(frame=df.lazy()).frame.collect().equals(df)
+        with pytest.raises(ValidationError):
+            Payload(frame=pl.DataFrame({"a": ["invalid"]}).lazy())
+
     def test_repeated_fields_use_independent_models(self):
         class Small(pa.DataFrameModel):
             a: Series[int] = pa.Field(le=5)
@@ -180,101 +233,3 @@ class TestPanderaValidator:
         result = adapter.validate_python(df)
         assert isinstance(result, pd.DataFrame)
         assert result.equals(df)
-
-
-class TestPanderaValidate:
-    @pytest.fixture(params=["pandas", "polars", "polars-lazy"])
-    def backend(self, request):
-        if request.param == "pandas":
-            return pa, pd.DataFrame
-        pl = pytest.importorskip("polars")
-        pa_polars = pytest.importorskip("pandera.polars")
-        return pa_polars, pl.LazyFrame if request.param == "polars-lazy" else pl.DataFrame
-
-    @pytest.mark.parametrize("as_model", [True, False], ids=["model", "schema"])
-    def test_pipe_preserves_native_frame_kind(self, backend, as_model):
-        pandera, frame = backend
-
-        class Schema(pandera.DataFrameModel):
-            a: int
-
-        schema = Schema if as_model else Schema.to_schema()
-        df = frame({"a": [1, 2]})
-
-        result = df.pipe(validate, schema)
-
-        assert type(result) is type(df)
-        if hasattr(result, "collect"):
-            assert result.collect().equals(df.collect())
-        else:
-            assert result.equals(df)
-
-    @pytest.mark.parametrize("lazy", [False, True])
-    def test_native_errors_propagate(self, backend, lazy):
-        pandera, frame = backend
-        schema = pandera.DataFrameSchema({"a": pandera.Column(int)})
-        expected = pa.errors.SchemaErrors if lazy else pa.errors.SchemaError
-
-        with pytest.raises(expected):
-            frame({"a": ["invalid"]}).pipe(validate, schema, lazy=lazy)
-
-    def test_coercion_and_filtering_returned(self, backend):
-        pandera, frame = backend
-        schema = pandera.DataFrameSchema({"a": pandera.Column(int, coerce=True)}, strict="filter")
-        df = frame({"a": ["1", "2"], "extra": [3, 4]})
-
-        result = df.pipe(validate, schema)
-
-        if hasattr(result, "collect"):
-            result = result.collect()
-            df = df.collect()
-        expected = frame({"a": [1, 2]})
-        if hasattr(expected, "collect"):
-            expected = expected.collect()
-        assert result.equals(expected)
-        assert "extra" in df.columns
-
-    @pytest.mark.parametrize("as_model", [True, False], ids=["model", "schema"])
-    def test_head_option(self, as_model):
-        df = pd.DataFrame({"a": [1, -1]})
-        schema = NativeSchema if as_model else NativeSchema.to_schema()
-
-        assert df.pipe(validate, schema, head=1).equals(df)
-        with pytest.raises(pa.errors.SchemaError):
-            df.pipe(validate, schema)
-
-    def test_inplace_option(self):
-        df = pd.DataFrame({"a": ["1", "2"]})
-        schema = pa.DataFrameSchema({"a": pa.Column(int, coerce=True)})
-
-        result = validate(df, schema, inplace=True)
-
-        assert result is df
-        assert df["a"].tolist() == [1, 2]
-
-    def test_polars_lazyframe_default_checks_schema_only(self):
-        pl = pytest.importorskip("polars")
-        pandera = pytest.importorskip("pandera.polars")
-        schema = pandera.DataFrameSchema({"a": pandera.Column(int, pandera.Check.ge(0))})
-        df = pl.DataFrame({"a": [-1]})
-
-        assert df.lazy().pipe(validate, schema).collect().equals(df)
-        with pytest.raises(pa.errors.SchemaError):
-            df.pipe(validate, schema)
-
-    @pytest.mark.parametrize("schema", [None, object(), pa.DataFrameSchema, pa.Column(int)])
-    def test_invalid_schema(self, schema):
-        with pytest.raises(TypeError, match="DataFrameModel subclass or DataFrameSchema instance"):
-            validate(pd.DataFrame({"a": [1]}), schema)
-
-    def test_programming_errors_propagate(self, monkeypatch):
-        schema = NativeSchema.to_schema()
-        failure = RuntimeError("broken check")
-
-        def broken(*args, **kwargs):
-            raise failure
-
-        monkeypatch.setattr(schema, "validate", broken)
-        with pytest.raises(RuntimeError) as exc_info:
-            validate(pd.DataFrame({"a": [1]}), schema)
-        assert exc_info.value is failure

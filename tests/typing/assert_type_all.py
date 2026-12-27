@@ -18,6 +18,8 @@ from typing_extensions import assert_type
 
 from daglite import Task
 from daglite import task
+from daglite.catalog import Catalog
+from daglite.catalog import catalog_field
 from daglite.composers import gather_tasks
 from daglite.composers import map_tasks
 from daglite.plugins import CatalogEvent
@@ -43,6 +45,17 @@ from ..examples.workflows import named_sync_workflow
 from ..examples.workflows import sync_workflow
 
 # region Task assertions
+
+
+def test_catalog_task_input() -> None:
+    """Resolve the catalog and workflow APIs together across the two source roots."""
+
+    class Inputs(Catalog):
+        value: int = catalog_field(reader=lambda ctx: ctx["value"])
+
+    inputs = Inputs.load({"value": 21})
+    assert_type(inputs, Inputs)
+    assert_type(double(inputs.value), int)
 
 
 def test_task_callable_interface() -> None:

@@ -11,6 +11,7 @@ The Phase 0 baseline uses Daglite main at `002c01d`. On macOS arm64, Daglite had
 - [x] Make test, coverage, docs example, and typing commands reproducible in clean environments. Reconcile the lock and record internal typing diagnostics separately from the public contract checks. [PR #95](https://github.com/cswartzvi/daglite/pull/95) · [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 - [x] Add failure checks for partial session startup, raising hooks, concurrent starts of the same backend, and failure to stop one of several backends. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
 - [x] Fix teardown and backend ownership. Keep completion observers outside the task computation's retry boundary. [PR #96](https://github.com/cswartzvi/daglite/pull/96)
+- [x] Run the test matrix through Nox and provide local sessions for testing, type checking, and linting. [PR #112](https://github.com/cswartzvi/daglite/pull/112)
 
 Acceptance: startup and shutdown exceptions leave no active manager or processor behind. Each backend starts once per manager and every acquired resource is offered cleanup. A successful computation runs once when an observer raises.
 
@@ -20,7 +21,7 @@ Acceptance: startup and shutdown exceptions leave no active manager or processor
 - [x] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 - [x] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 
-Acceptance: catalog and validation tests pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean base wheel imports and runs without Pydantic. A missing or incompatible Pydantic produces the extra's installation error only when the catalog is imported. An installed compatible version enables catalog use.
+Catalog and validation tests must pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean workflow install runs without Pydantic. The standalone `daglite-catalog` wheel works without the workflow distribution. Verify that `daglite.catalog` imports work in both standalone and combined installations, including editable installs.
 
 ### 3. Remove the legacy dataset runtime
 

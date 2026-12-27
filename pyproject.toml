@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "daglite"
-description = "Lightweight Python toolkit for typed, eager workflows and data catalogs."
+description = "Lightweight Python toolkit for typed, eager workflows."
 dynamic = ["version"]
 requires-python = ">=3.11"
 readme = "README.md"
@@ -25,10 +25,10 @@ dependencies = [
 daglite = "daglite.cli.core:main"
 
 [project.optional-dependencies]
-catalog = ["pydantic>=2.12,<3"]
-pandera = ["pandera>=0.36,<1", "pydantic>=2.12,<3"]
-pandas = ["pandas>=2.2"]
-polars = ["polars>=1.39.3"]
+catalog = ["daglite-catalog~=0.1.0"]
+pandera = ["daglite-catalog[pandera]~=0.1.0"]
+pandas = ["daglite-catalog[pandas]~=0.1.0"]
+polars = ["daglite-catalog[polars]~=0.1.0"]
 
 [dependency-groups]
 dev = [
@@ -60,7 +60,8 @@ docs = [
 # --- tool.coverage ---
 
 [tool.coverage.paths]
-source = ["./src", "extras/*/src", "*/site-packages"]
+catalog = ["packages/daglite-catalog/src/daglite/catalog", "*/site-packages/daglite/catalog"]
+source = ["src/daglite", "*/site-packages/daglite"]
 
 [tool.coverage.report]
 exclude_also = [
@@ -78,10 +79,8 @@ exclude_also = [
 fail_under = 0
 
 [tool.coverage.run]
-source_pkgs = [
-    "daglite",
-] # Add new extras here
-omit = ["tests/typing/*.py"]
+source = ["src/daglite", "packages/daglite-catalog/src/daglite"]
+omit = ["tests/typing/*.py", "packages/*/tests/typing/*.py"]
 branch = true
 sigterm = true
 relative_files = true
@@ -99,12 +98,14 @@ show_error_codes = true
 warn_unreachable = true
 warn_no_return = true
 warn_unused_ignores = true
-mypy_path = "/src" # Add new extras here
+mypy_path = ["src", "packages/daglite-catalog/src"]
 
 # --- tool.pyrefly ---  # currently only used in CI for type checking
 
 [tool.pyrefly]
-search-path = [".", "src"]
+# Resolve the namespace portion before following the editable core installation.
+disable-search-path-heuristics = true
+search-path = ["packages/daglite-catalog/src", "."]
 
 [tool.pyrefly.errors]
 invalid-param-spec = false
@@ -112,10 +113,10 @@ invalid-param-spec = false
 # --- tool.pyright ---
 
 [tool.pyright]
-executionEnvironments = [ # Add new extras here
-    { root = "src" },
-]
-include = ["src", "extras/*/src", "tests", "extras/*/tests"]
+# Pyright cannot follow pkgutil.extend_path across editable source roots.
+stubPath = "packages/daglite-catalog/src"
+extraPaths = ["src", "packages/daglite-catalog/src"]
+include = ["src", "tests", "packages/*/src", "packages/*/tests"]
 exclude = [
     "**/.*",
     "**/node_modules",
@@ -129,20 +130,13 @@ exclude = [
 typeCheckingMode = "standard"
 reportUnnecessaryTypeIgnoreComments = true
 
-# --- tool.poe ---
-
-[tool.poe.tasks]
-format = "ruff format src tests"
-lint = "pre-commit run --all-files"
-test = "pytest --cov --cov-branch --cov-report=term-missing --cov-report=html"
-test-docs = "pytest --doctest-glob='*.md' docs/"
-
 # --- tool.pytest ---
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers --strict-config --import-mode importlib --doctest-modules"
 pythonpath = ["."]
-testpaths = ["tests", "extras/*/tests", "src"]
+consider_namespace_packages = true
+testpaths = ["tests", "packages/*/tests", "src", "packages/*/src"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "doctest: marks doctest examples in docstrings and documentation",
@@ -167,6 +161,7 @@ doctest_optionflags = [
 [tool.ruff]
 line-length = 100
 show-fixes = true
+src = ["src", "packages/daglite-catalog/src"]
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -199,6 +194,7 @@ single-line-exclusions = ["typing", "typing_extensions"]
 [tool.ruff.lint.per-file-ignores]
 "noxfile.py" = ["D"]
 "tests/**" = ["D"]
+"packages/*/tests/**" = ["D"]
 "test*.py" = ["D"]
 
 [tool.ruff.lint.pydocstyle]
@@ -224,13 +220,16 @@ where = ["src"]
 # --- tool.ty ---
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["src", "tests", "packages/daglite-catalog/src", "packages/daglite-catalog/tests"]
 # Check shared typing contracts and ty's own fixtures.
 exclude = [
     "tests/typing/assert_type_*.py",
     "!tests/typing/assert_type_all.py",
     "!tests/typing/assert_type_ty.py",
 ]
+
+[tool.ty.environment]
+extra-paths = ["src", "packages/daglite-catalog/src"]
 
 [tool.ty.rules]
 unused-ignore-comment = "error"
@@ -240,8 +239,8 @@ unused-ignore-comment = "error"
 [tool.uv]
 default-groups = ["dev", "test"]
 
-[tool.uv.sources] # Add new extras here
-daglite = { workspace = true }
+[tool.uv.sources]
+daglite-catalog = { workspace = true }
 
-# [tool.uv.workspace]
-# members = ["extras/*"]
+[tool.uv.workspace]
+members = ["packages/daglite-catalog"]

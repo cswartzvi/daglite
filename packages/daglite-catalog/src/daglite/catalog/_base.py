@@ -21,7 +21,9 @@ from daglite.catalog._field import CatalogFieldInfo
 from daglite.catalog._validation import make_type_adapter
 from daglite.catalog._validator import VALIDATOR_META_ATTR
 from daglite.catalog._validator import CatalogValidatorInfo
-from daglite.integrations._pydantic import TypeAdapter
+
+if typing.TYPE_CHECKING:
+    from pydantic import TypeAdapter
 
 logger = logging.getLogger(__name__)
 

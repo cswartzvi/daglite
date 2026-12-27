@@ -16,7 +16,7 @@ def _read_csv(path: str, **kwargs: Any) -> pd.DataFrame:
     except ImportError as exc:
         raise ImportError(
             "pandas is required to read CSV files with the pandas_csv format. "
-            "Install it with: pip install daglite[pandas]"
+            "Run pip install 'daglite-catalog[pandas]'."
         ) from exc
 
     return pd.read_csv(path, **kwargs)

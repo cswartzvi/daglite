@@ -15,28 +15,24 @@ import pytest
         ("ty", "check"),
     ],
 )
-def test_assert_types(checker: str, subcommand: str) -> None:
-    """Tests results of the type checkers directly using `assert_type` calls."""
-    # Common tests for all type checkers
-    directory = Path(__file__).parent
-    files = [
-        (directory / name).as_posix() for name in ("assert_type_all.py", "pydantic_validate.py")
-    ]
+def test_assert_types(checker: str, subcommand: str | None) -> None:
+    """Check public typing contracts for both workspace members."""
+    shared = Path(__file__).resolve().parent
+    workspace = shared.parents[1]
+    catalog = workspace / "packages/daglite-catalog/tests/typing"
+    files = [shared / "assert_type_all.py", catalog / "catalog_pandas.py"]
     if find_spec("polars") is not None:
-        files.append((directory / "pandera_validate.py").as_posix())
+        files.append(catalog / "catalog_polars.py")
 
-    # Checker-specific tests (if they exist)
-    checker_file = directory / f"assert_type_{checker}.py"
+    checker_file = shared / f"assert_type_{checker}.py"
     if checker_file.exists():
-        files.append(checker_file.as_posix())
+        files.append(checker_file)
 
+    command = [checker]
+    if subcommand:
+        command.append(subcommand)
     for file in files:
-        command = [checker]
-        if subcommand:
-            command.append(subcommand)
-        command.append(file)
-
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = subprocess.run([*command, file], cwd=workspace, capture_output=True, text=True)
         assert result.returncode == 0, (
             f"Type checker {checker} failed on {file}:\n{result.stdout}\n{result.stderr}"
         )

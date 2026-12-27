@@ -2,7 +2,7 @@
 
 Daglite runs typed Python workflows eagerly. A direct task call executes in the caller's context and returns a value, coroutine, or iterator according to the wrapped function. Python controls branching, iteration, and data flow. Applications submit work to a backend when they want concurrency and save results through a catalog when they want durable output.
 
-This document describes how Daglite will add catalogs and expand its parallel execution tools. See [design decisions](design-decisions.md) for the rationale and the [migration plan](migration-plan.md) for the order of changes.
+This document describes how Daglite and its catalog fit together and outlines the planned parallel execution tools. See [design decisions](design-decisions.md) for the rationale and the [migration plan](migration-plan.md) for the order of changes.
 
 ## Package boundaries
 
@@ -30,14 +30,17 @@ flowchart LR
 | Tasks, workflows, and sessions | Tasks instrument calls and may cache results. Workflows provide typed entry points. Sessions own backends, plugin placement, and event delivery. |
 | Parallel API and backends | Submit plain callables and tasks, transport inputs and outputs, and manage concurrency. The submission and scheduling code is useful outside a workflow. |
 | Catalog | Declare, load, validate, and explicitly persist application data. Catalogs work without an active session. |
-| Validation and format adapters | Bind field annotations and formats to specific libraries without importing the workflow runtime. |
+| Validation and format adapters | Bind field annotations and formats to specific libraries without requiring the workflow runtime. |
 | Events and hooks | Events carry notifications. Synchronous Pluggy hooks run where a caller explicitly allows a plugin to affect behavior. |
 | Python logging | Applications configure standard Python handlers. Daglite supplies task context, optional lifecycle logging, and process worker forwarding. |
 | Cache | Store disposable results of computations independently of application data. |
 
-These components ship in one distribution. The package root can re-export common APIs without initializing a plugin manager, mutating a format registry, configuring logging, or importing optional dependencies.
+Two independently installable distributions share a `uv` workspace and lockfile. Both support Python 3.11 and later and ship a `py.typed` marker.
 
-Base Daglite supports Python 3.11 and later. Use `typing_extensions` where newer typing features are needed on 3.11. Keep the typed package marker and ship the catalog in the `daglite[catalog]` extra, which requires a supported Pydantic v2. Importing `daglite.catalog` without a compatible Pydantic raises an actionable `ImportError`. An already installed compatible version satisfies the requirement. Catalog validation always uses the same engine. Pandera, Pandas, Polars, and specialized file or backend integrations are opt-in. Base execution works without those packages or external services.
+- `daglite` owns execution, the CLI, plugins, logging, and caching. It can run a workflow without the catalog or Pydantic.
+- `daglite-catalog` supplies `daglite.catalog` and owns fields, persistence, formats, and validation. It requires Pydantic v2 for field validation and works without the workflow runtime. Pandera, pandas, and Polars are optional.
+
+The `daglite[catalog]` extra installs both distributions. Each wheel owns a distinct set of files under `daglite/`. A standalone catalog install uses Python's implicit namespace package. When installed together, the workflow package's `daglite/__init__.py` calls `pkgutil.extend_path` so Python can also find the catalog in a separate editable source tree. The same imports work in both setups. See [Installation](getting-started/installation.md).
 
 ## Catalogs and persistence
 

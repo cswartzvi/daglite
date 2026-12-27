@@ -2,9 +2,11 @@
 # dependencies = ["nox", "nox-uv"]
 # ///
 
-"""Development sessions for testing, type checking and formatting the planning model."""
+"""Test, type check and format both Daglite workspace members."""
 
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import nox
 import nox_uv
@@ -29,15 +31,8 @@ def test(session: nox.Session) -> None:
         python = f"{python}+gil"
 
     sync_args: list[str] = []
-    pytest_args: list[str] = []
-    if os.environ.get("DAGLITE_SKIP_POLARS") == "true":
+    if python == "3.14t" or os.environ.get("DAGLITE_SKIP_POLARS") == "true":
         sync_args.append("--no-extra=polars")
-        # Doctest collection imports these modules even when Polars is absent.
-        pytest_args = [
-            "--ignore=src/daglite/integrations/pandera/polars.py",
-            "--ignore=tests/integrations/test_pandera_polars.py",
-            "--ignore=tests/typing/pandera_validate.py",
-        ]
 
     session.run_install(
         "uv",
@@ -46,6 +41,7 @@ def test(session: nox.Session) -> None:
         "--locked",
         "--no-default-groups",
         "--group=test",
+        "--all-packages",
         "--all-extras",
         f"--python={python}",
         *sync_args,
@@ -57,12 +53,49 @@ def test(session: nox.Session) -> None:
         "--cov",
         "--cov-branch",
         "--cov-report=term-missing",
-        *pytest_args,
         *session.posargs,
     )
 
 
-@nox_uv.session(uv_groups=["type_check", "test"], uv_all_extras=True)
+@nox.session(python=False, default=False)
+def wheels(session: nox.Session) -> None:
+    """Test each distribution alone and the catalog extra in fresh environments."""
+    with TemporaryDirectory(dir=session.create_tmp()) as tmp:
+        output = Path(tmp).resolve()
+        # Build from sdists so stale build/ files cannot restore removed modules.
+        session.run("uv", "build", "--all-packages", "--out-dir", output)
+        core = next(output.glob("daglite-*.whl"))
+        catalog = next(output.glob("daglite_catalog-*.whl"))
+
+        # Pin the local wheel while letting the extra introduce the catalog dependency.
+        (output / "constraints.txt").write_text(
+            f"daglite-catalog @ {catalog.as_uri()}\n", encoding="utf-8"
+        )
+        combined = output / "combined.txt"
+        combined.write_text(
+            f"-c constraints.txt\ndaglite[catalog] @ {core.as_uri()}\n", encoding="utf-8"
+        )
+        for name, option, requirement in (
+            ("core", "--with", core),
+            ("catalog", "--with", catalog),
+            ("both", "--with-requirements", combined),
+        ):
+            session.run(
+                "uv",
+                "run",
+                "--isolated",
+                "--no-project",
+                option,
+                requirement,
+                "python",
+                "-I",
+                "tests/wheel_smoke.py",
+                name,
+                catalog.as_uri(),
+            )
+
+
+@nox_uv.session(uv_groups=["type_check", "test"], uv_all_packages=True, uv_all_extras=True)
 def check(session: nox.Session) -> None:
     """Check the configured source and test paths with ty, or pass explicit paths."""
     session.run("ty", "check", *session.posargs)
@@ -82,7 +115,7 @@ def lint_check(session: nox.Session) -> None:
     session.run("ruff", "format", "--check", ".")
 
 
-@nox_uv.session(name="pre-commit", uv_groups=["dev"], uv_all_extras=True)
+@nox_uv.session(name="pre-commit", uv_groups=["dev"], uv_all_packages=True, uv_all_extras=True)
 def pre_commit(session: nox.Session) -> None:
     """Run the configured hooks on all files (with optional arguments)."""
     session.run("pre-commit", "run", "--all-files", *session.posargs)
