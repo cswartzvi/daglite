@@ -464,7 +464,7 @@ class TestWritablePartitions:
         root.tables.parts["A.csv"] = frame
         assert root.tables.parts["A.csv"] is frame
         with pytest.raises(ValidationError):
-            root.tables.parts["bad.csv"] = "not a dataframe"
+            root.tables.parts["bad.csv"] = "not a dataframe"  # ty: ignore[invalid-assignment]
         root.save()
         pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "A.csv"), frame)
 
