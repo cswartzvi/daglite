@@ -43,13 +43,19 @@ def _changed(value: Any, checked: Any) -> bool:
     # equality on arrays or consume lazy objects. Pandera checks its own frames.
     if type(value) in (list, tuple):
         return len(value) != len(checked) or any(_changed(a, b) for a, b in zip(value, checked))
-    if type(value) is dict:
-        return value.keys() != checked.keys() or any(
-            _changed(item, checked[key]) for key, item in value.items()
-        )
-    return (
-        type(value) in (str, bytes, bool, int, float, complex, set, frozenset) and value != checked
-    )
+    if type(value) in (dict, set, frozenset):
+        if len(value) != len(checked):
+            return True
+        # Membership alone treats 2 and 2.0 as equal. Look up the actual
+        # validated key or member so we can check its type, even inside tuples.
+        members = {key: key for key in checked}
+        for key in value:
+            if key not in members or _changed(key, members[key]):
+                return True
+            if type(value) is dict and _changed(value[key], checked[key]):
+                return True
+        return False
+    return type(value) in (str, bytes, bool, int, float, complex) and value != checked
 
 
 def make_type_adapter(annotation: Any) -> TypeAdapter[Any]:

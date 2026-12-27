@@ -53,6 +53,40 @@ class TestValidation:
             data.validate()
         assert type(data.values[1]) is int
 
+    @pytest.mark.parametrize(
+        ("annotation", "entry"),
+        [
+            (dict[float, str], {2: "two"}),
+            (set[float], {2}),
+            (frozenset[float], frozenset({2})),
+            (dict[tuple[float, str], str], {(2, "x"): "two"}),
+            (set[frozenset[float]], {frozenset({2})}),
+            (set[Annotated[str, StringConstraints(strip_whitespace=True)]], {"a", " a "}),
+        ],
+        ids=["dict", "set", "frozenset", "tuple-key", "nested-frozenset", "collapsed-set"],
+    )
+    def test_cached_keys_and_members_must_not_need_normalization(self, annotation, entry):
+        writes = []
+
+        class Data(Catalog):
+            Entry = annotation
+            values: list[Entry] = catalog_field(writer=lambda value, ctx: writes.append(value))
+
+        data = Data.load()
+        data.values = [entry]
+        cached = data.values
+        cached.append(entry)
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert not writes
+        assert data.values is cached
+        assert cached[1] is entry
+
+        cached.pop()
+        data.save()
+        assert len(writes) == 1
+        assert writes[0] is cached
+
     def test_cached_iterable_is_not_consumed_by_validation(self):
         class Data(Catalog):
             values: Iterable[int] = catalog_field(reader=lambda ctx: iter([1, 2]))
