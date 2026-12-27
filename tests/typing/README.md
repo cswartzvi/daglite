@@ -1,17 +1,18 @@
-# Typing Tests
+# Typing tests
 
-These tests validate Daglite's **public typing contract** (not just internal implementation details).
+Run the shared test runner from the repository root to check both packages with
+Pyright, mypy, Pyrefly, and ty.
 
-## Scope
+```sh
+uv run nox -s test-3.13 -- tests/typing/test_typing.py
+```
 
-This directory covers expectations that users rely on when using type checkers with Daglite APIs, such as:
+- [assert_type_all.py](assert_type_all.py) checks the workflow API and how catalog
+  values pass into tasks.
+- [Catalog fixtures](../../packages/daglite-catalog/tests/typing/) check that
+  validated fields retain their native pandas and Polars types. The runner skips
+  the Polars fixture when Polars is unavailable.
 
-- generic propagation across `TaskFuture[T]` flows,
-- fluent API inference (`then`, `map`, `join`, `reduce`),
-- checker parity and regressions across supported tools.
-
-## Why this matters
-
-Even if runtime behavior is unchanged, typing regressions can break user workflows and IDE assistance.
-Treat these tests as compatibility/contract coverage for the public API surface.
+Register new fixtures in [test_typing.py](test_typing.py). For assertions specific
+to one checker, use `assert_type_<checker>.py` next to the runner.
 

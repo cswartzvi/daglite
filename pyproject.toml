@@ -80,7 +80,7 @@ fail_under = 0
 
 [tool.coverage.run]
 source = ["src/daglite", "packages/daglite-catalog/src/daglite"]
-omit = ["tests/typing/*.py"]
+omit = ["tests/typing/*.py", "packages/*/tests/typing/*.py"]
 branch = true
 sigterm = true
 relative_files = true

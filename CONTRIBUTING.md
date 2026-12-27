@@ -64,6 +64,9 @@ uv run nox -s test-3.13
 uv run nox -s test-3.13 -- packages/daglite-catalog/tests
 uv run nox -s test-3.13 -- tests/test_tasks.py
 
+# Check typing contracts for both packages with all four type checkers
+uv run nox -s test-3.13 -- tests/typing/test_typing.py
+
 # Verify the distributions in isolated environments
 uv run nox -s wheels
 ```
