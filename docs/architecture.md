@@ -38,7 +38,7 @@ flowchart LR
 Two independently installable distributions share a `uv` workspace and lockfile. Both support Python 3.11 and later and ship a `py.typed` marker.
 
 - `daglite` owns execution, the CLI, plugins, logging, and caching. It can run a workflow without the catalog or Pydantic.
-- `daglite-catalog` supplies `daglite.catalog` and `daglite.integrations`. It owns fields, persistence, formats, and validation. It requires Pydantic v2 and works without the workflow runtime. Pandera, pandas, and Polars are optional.
+- `daglite-catalog` supplies `daglite.catalog` and owns fields, persistence, formats, and validation. It requires Pydantic v2 for field validation and works without the workflow runtime. Pandera, pandas, and Polars are optional.
 
 The `daglite[catalog]` extra installs both distributions. Each wheel owns a distinct set of files under `daglite/`. A standalone catalog install uses Python's implicit namespace package. When installed together, the workflow package's `daglite/__init__.py` calls `pkgutil.extend_path` so Python can also find the catalog in a separate editable source tree. The same imports work in both setups. See [Installation](getting-started/installation.md).
 

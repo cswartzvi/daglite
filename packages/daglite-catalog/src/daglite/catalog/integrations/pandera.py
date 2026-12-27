@@ -1,0 +1,96 @@
+"""Pandera validation for native dataframe types."""
+
+from __future__ import annotations
+
+from typing import Any, final
+
+from pydantic import GetCoreSchemaHandler
+from pydantic import InstanceOf
+from pydantic_core import CoreSchema
+from pydantic_core import core_schema
+
+try:
+    from pandera.api.dataframe.container import DataFrameSchema
+    from pandera.api.dataframe.model import DataFrameModel
+    from pandera.errors import SchemaError
+    from pandera.errors import SchemaErrors
+except ImportError as exc:  # pragma: no cover
+    raise ImportError(
+        "Pandera is required for 'daglite.catalog.integrations.pandera'. "
+        "Run pip install 'daglite-catalog[pandera]'."
+    ) from exc
+
+__all__ = ["PanderaValidator"]
+
+
+@final
+class PanderaValidator:
+    """
+    Validate a native dataframe using a Pandera model class or schema instance.
+
+    Use as `Annotated` metadata to preserve the native dataframe type for static analysis.
+    The schema must match the annotated dataframe's backend. For Polars LazyFrames, Pandera
+    checks the schema by default. The `lazy` option controls error aggregation.
+
+    Validation returns Pandera's result, including any coercion or filtering configured on the
+    schema. The adapter translates Pandera validation failures to `ValueError` for Pydantic.
+    Other exceptions propagate unchanged.
+
+    This adapter validates Python objects. It does not define JSON input, JSON serialization,
+    or JSON schema generation for native dataframes.
+
+    Args:
+        schema: A Pandera `DataFrameModel` subclass or `DataFrameSchema` instance.
+        **validate_kwargs: Keyword arguments forwarded to `schema.validate()`, such as `lazy`,
+            `head`, `tail`, `sample`, and `inplace`.
+
+    Examples:
+        >>> from typing import Annotated
+        >>> import pandas as pd
+        >>> import pandera.pandas as pa
+        >>> from pydantic import TypeAdapter
+        >>> class SensorSchema(pa.DataFrameModel):
+        ...     reading: int = pa.Field(ge=0)
+        >>> SensorDf = Annotated[pd.DataFrame, PanderaValidator(SensorSchema)]
+        >>> df = pd.DataFrame({"reading": [1, 2]})
+        >>> TypeAdapter(SensorDf).validate_python(df).equals(df)
+        True
+        >>> schema = pa.DataFrameSchema({"reading": pa.Column(int, pa.Check.ge(0))})
+        >>> SensorDfLazy = Annotated[pd.DataFrame, PanderaValidator(schema, lazy=True)]
+        >>> TypeAdapter(SensorDfLazy).validate_python(df).equals(df)
+        True
+    """
+
+    def __init__(
+        self,
+        schema: type[DataFrameModel] | DataFrameSchema[Any],
+        **validate_kwargs: Any,
+    ) -> None:
+        if not (
+            isinstance(schema, DataFrameSchema)
+            or (isinstance(schema, type) and issubclass(schema, DataFrameModel))
+        ):
+            raise TypeError(
+                "schema must be a pandera DataFrameModel subclass or DataFrameSchema instance."
+            )
+        self._schema = schema
+        self._validate_kwargs = validate_kwargs
+
+    def __get_pydantic_core_schema__(
+        self,
+        source_type: Any,
+        handler: GetCoreSchemaHandler,
+    ) -> CoreSchema:
+        return core_schema.no_info_after_validator_function(
+            self._validate,
+            handler(InstanceOf[source_type]),
+        )
+
+    def _validate(self, value: Any) -> Any:
+        """Validates while translating only Pandera validation failures for Pydantic."""
+        try:
+            return self._schema.validate(value, **self._validate_kwargs)
+        except SchemaErrors as exc:
+            raise ValueError("\n".join(str(error) for error in exc.schema_errors)) from exc
+        except SchemaError as exc:
+            raise ValueError(str(exc)) from exc

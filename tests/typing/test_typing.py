@@ -19,11 +19,9 @@ def test_assert_types(checker: str, subcommand: str) -> None:
     """Tests results of the type checkers directly using `assert_type` calls."""
     # Common tests for all type checkers
     directory = Path(__file__).parent
-    files = [
-        (directory / name).as_posix() for name in ("assert_type_all.py", "pydantic_validate.py")
-    ]
+    files = [(directory / name).as_posix() for name in ("assert_type_all.py", "catalog_pandas.py")]
     if find_spec("polars") is not None:
-        files.append((directory / "pandera_validate.py").as_posix())
+        files.append((directory / "catalog_polars.py").as_posix())
 
     # Checker-specific tests (if they exist)
     checker_file = directory / f"assert_type_{checker}.py"

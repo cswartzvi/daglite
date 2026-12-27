@@ -35,7 +35,7 @@ pip install uv
 uv sync --locked
 ```
 
-The repository root builds `daglite`. The catalog, validation integrations, and
+The repository root builds `daglite`. The catalog, its Pandera integration, and
 their tests live in `packages/daglite-catalog`. Run commands from the root to use
 the shared `uv.lock` and Nox configuration. To work on both packages in your
 editor, run `uv sync --locked --all-packages --all-extras`. Add `--no-extra polars`
@@ -68,7 +68,7 @@ uv run nox -s test-3.13 -- tests/test_tasks.py
 uv run nox -s wheels
 ```
 
-The `wheels` session builds both packages and checks three clean installs.
+The `wheels` session builds both wheels from source distributions and checks three clean installs.
 It runs a task with `daglite` alone, validates a field with `daglite-catalog` alone,
 and verifies that `daglite[catalog]` provides both APIs without overlapping files.
 CI runs this session once on Ubuntu. It runs versioned tests on Linux and Windows,

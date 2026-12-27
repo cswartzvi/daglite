@@ -31,15 +31,8 @@ def test(session: nox.Session) -> None:
         python = f"{python}+gil"
 
     sync_args: list[str] = []
-    pytest_args: list[str] = []
     if python == "3.14t" or os.environ.get("DAGLITE_SKIP_POLARS") == "true":
         sync_args.append("--no-extra=polars")
-        # Doctest collection imports these modules even when Polars is absent.
-        pytest_args = [
-            "--ignore=packages/daglite-catalog/src/daglite/integrations/pandera/polars.py",
-            "--ignore=packages/daglite-catalog/tests/integrations/test_pandera_polars.py",
-            "--ignore=tests/typing/pandera_validate.py",
-        ]
 
     session.run_install(
         "uv",
@@ -60,7 +53,6 @@ def test(session: nox.Session) -> None:
         "--cov",
         "--cov-branch",
         "--cov-report=term-missing",
-        *pytest_args,
         *session.posargs,
     )
 
@@ -70,7 +62,8 @@ def wheels(session: nox.Session) -> None:
     """Test each distribution alone and the catalog extra in fresh environments."""
     with TemporaryDirectory(dir=session.create_tmp()) as tmp:
         output = Path(tmp).resolve()
-        session.run("uv", "build", "--wheel", "--all-packages", "--out-dir", output)
+        # Build from sdists so stale build/ files cannot restore removed modules.
+        session.run("uv", "build", "--all-packages", "--out-dir", output)
         core = next(output.glob("daglite-*.whl"))
         catalog = next(output.glob("daglite_catalog-*.whl"))
 

@@ -60,7 +60,7 @@ import pandera.pandas as pa
 
 from daglite.catalog import Catalog, file_field
 from daglite.catalog.formats.pandas import pandas_csv
-from daglite.integrations.pandera import PanderaValidator
+from daglite.catalog.integrations.pandera import PanderaValidator
 
 
 class ReadingSchema(pa.DataFrameModel):
@@ -83,7 +83,7 @@ import pandera.polars as pa
 import polars as pl
 
 from daglite.catalog import Catalog, file_field
-from daglite.integrations.pandera import PanderaValidator
+from daglite.catalog.integrations.pandera import PanderaValidator
 
 
 schema = pa.DataFrameSchema({"reading": pa.Column(int, pa.Check.ge(0))})
@@ -93,3 +93,12 @@ Readings = Annotated[pl.DataFrame, PanderaValidator(schema)]
 class PolarsReadingFiles(Catalog):
     readings: Readings = file_field("{root}/readings.csv", reader=pl.read_csv, mode="read")
 ```
+
+## Migrating experimental validation helpers
+
+If you used the experimental helpers in an earlier checkout, import `PanderaValidator` as shown above.
+The old import paths have no aliases. Pydantic still validates catalog fields automatically.
+
+- For the former call-validation preset, use `@pydantic.validate_call(config=pydantic.ConfigDict(arbitrary_types_allowed=True), validate_return=True)`.
+- For standalone Pandera validation, use `schema.validate(df)` or `df.pipe(schema.validate)`.
+- If you used `to_polars_schema`, define a `pl.Schema` explicitly. The catalog no longer converts Pandera schemas to Polars schemas.

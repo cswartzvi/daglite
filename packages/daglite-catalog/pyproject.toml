@@ -25,4 +25,3 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "daglite.catalog" = ["py.typed"]
-"daglite.integrations" = ["py.typed"]

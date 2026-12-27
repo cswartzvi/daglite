@@ -61,7 +61,6 @@ docs = [
 
 [tool.coverage.paths]
 catalog = ["packages/daglite-catalog/src/daglite/catalog", "*/site-packages/daglite/catalog"]
-integrations = ["packages/daglite-catalog/src/daglite/integrations", "*/site-packages/daglite/integrations"]
 source = ["src/daglite", "*/site-packages/daglite"]
 
 [tool.coverage.report]

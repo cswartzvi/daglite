@@ -8,6 +8,7 @@ from importlib.util import find_spec
 
 def check_install(variant: str, catalog_uri: str) -> None:
     """Exercise the public imports for a single isolated installation."""
+    assert find_spec("daglite.integrations") is None
     if variant == "catalog":
         assert find_spec("daglite.tasks") is None
         assert find_spec("daglite.cli") is None
@@ -22,7 +23,6 @@ def check_install(variant: str, catalog_uri: str) -> None:
 
     if variant == "core":
         assert find_spec("daglite.catalog") is None
-        assert find_spec("daglite.integrations") is None
         assert find_spec("pydantic") is None
         return
 
@@ -33,16 +33,12 @@ def check_install(variant: str, catalog_uri: str) -> None:
 
     from daglite.catalog import Catalog
     from daglite.catalog import catalog_field
-    from daglite.integrations.pydantic import validate
 
     class Data(Catalog):
         value: int = catalog_field(reader=lambda ctx: ctx["value"])
 
-    @validate
-    def double(value: int) -> int:
-        return value * 2
-
-    assert double(Data.load({"value": "21"}).value) == 42
+    assert Data.load({"value": "21"}).value == 21
+    assert find_spec("daglite.catalog.integrations.pandera") is not None
     assert all(find_spec(name) is None for name in ("pandas", "pandera", "polars"))
 
     if variant == "both":

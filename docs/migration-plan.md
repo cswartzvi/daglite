@@ -21,7 +21,7 @@ Acceptance: startup and shutdown exceptions leave no active manager or processor
 - [x] Add the catalog, partitions, formats, and relevant tests. Cover Pydantic and Pandera validation with Pandas and Polars in tests and examples. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 - [x] Add the `catalog` extra and keep dataframe libraries in opt-in integrations. Port useful path-based formats as readers and writers. [PR #97](https://github.com/cswartzvi/daglite/pull/97)
 
-Catalog and validation tests must pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean workflow install runs without Pydantic. The standalone `daglite-catalog` wheel works without the workflow distribution. Verify that `daglite.catalog` and `daglite.integrations` work with the same imports after installing `daglite[catalog]`, including in editable installs.
+Catalog and validation tests must pass without a session, including lazy I/O, cross-field validation, nested catalogs, partial saves, write-only outputs, exports, and partition identity on Windows paths. A clean workflow install runs without Pydantic. The standalone `daglite-catalog` wheel works without the workflow distribution. Verify that `daglite.catalog` imports work in both standalone and combined installations, including editable installs.
 
 ### 3. Remove the legacy dataset runtime
 

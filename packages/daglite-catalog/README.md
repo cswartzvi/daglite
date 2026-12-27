@@ -34,13 +34,15 @@ Use `file_field` for paths, `folder_field` for related files, and `partition_fie
 for collections of files. Pair a reader and writer in a reusable
 `daglite.catalog.formats.FileFormat`.
 
-The `daglite.integrations.pydantic.validate` decorator checks function arguments and
-return values. For dataframe validation with `daglite.integrations.pandera.PanderaValidator`,
-install `daglite-catalog[pandera,pandas]` or `daglite-catalog[pandera,polars]`.
-The Polars integration also provides `daglite.integrations.pandera.polars.to_polars_schema`.
+For dataframe validation, install `daglite-catalog[pandera,pandas]` or
+`daglite-catalog[pandera,polars]`. Both backends use the same validator.
+
+```python
+from daglite.catalog.integrations.pandera import PanderaValidator
+```
 
 To combine catalogs with Daglite workflows, install `daglite[catalog]`. Both
-installations provide the same `daglite.catalog` and `daglite.integrations` modules.
+installations use the same `daglite.catalog` imports.
 
 See the [catalog guide](https://cswartzvi.github.io/daglite/user-guide/catalogs/)
 for examples of file I/O, saving, and schema validation.
