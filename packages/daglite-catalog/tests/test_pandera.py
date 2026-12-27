@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+from importlib import import_module
 from typing import Annotated
 
 import pandas as pd
@@ -16,11 +18,22 @@ from pydantic import ValidationError
 
 from daglite.catalog import Catalog
 from daglite.catalog import catalog_field
-from daglite.catalog.integrations.pandera import PanderaValidator
+from daglite.catalog.pandera import PanderaValidator
 
 
 class NativeSchema(pa.DataFrameModel):
     a: Series[int] = pa.Field(ge=0, le=10)
+
+
+def test_missing_pandera_submodule_preserves_original_error(monkeypatch):
+    module = "daglite.catalog.pandera"
+    missing = "pandera.api.dataframe.container"
+    monkeypatch.delitem(sys.modules, module)
+    monkeypatch.setitem(sys.modules, missing, None)
+
+    with pytest.raises(ModuleNotFoundError) as error:
+        import_module(module)
+    assert error.value.name == missing
 
 
 class TestPanderaValidator:

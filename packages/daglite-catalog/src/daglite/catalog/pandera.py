@@ -14,9 +14,11 @@ try:
     from pandera.api.dataframe.model import DataFrameModel
     from pandera.errors import SchemaError
     from pandera.errors import SchemaErrors
-except ImportError as exc:  # pragma: no cover
+except ModuleNotFoundError as exc:
+    if exc.name != "pandera":
+        raise
     raise ImportError(
-        "Pandera is required for 'daglite.catalog.integrations.pandera'. "
+        "Pandera is required for 'daglite.catalog.pandera'. "
         "Run pip install 'daglite-catalog[pandera]'."
     ) from exc
 

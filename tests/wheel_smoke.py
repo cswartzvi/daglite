@@ -2,6 +2,7 @@
 
 import json
 import sys
+from importlib import import_module
 from importlib.metadata import distribution
 from importlib.util import find_spec
 
@@ -38,8 +39,14 @@ def check_install(variant: str, catalog_uri: str) -> None:
         value: int = catalog_field(reader=lambda ctx: ctx["value"])
 
     assert Data.load({"value": "21"}).value == 21
-    assert find_spec("daglite.catalog.integrations.pandera") is not None
+    assert find_spec("daglite.catalog.integrations") is None
     assert all(find_spec(name) is None for name in ("pandas", "pandera", "polars"))
+    try:
+        import_module("daglite.catalog.pandera")
+    except ImportError as exc:
+        assert "pip install 'daglite-catalog[pandera]'" in str(exc), str(exc)
+    else:
+        raise AssertionError("The Pandera integration loaded without Pandera")
 
     if variant == "both":
         core_files = distribution("daglite").files

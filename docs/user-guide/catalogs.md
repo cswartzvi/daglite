@@ -48,7 +48,9 @@ Use `subcatalog_field()` to group fields under a shared context. Use `folder_fie
 
 ## Validate DataFrames
 
-Install `daglite-catalog[pandera,pandas]` or `daglite-catalog[pandera,polars]` for the backend you use. Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
+Install `daglite-catalog[pandera,pandas]` or `daglite-catalog[pandera,polars]` for the backend you use.
+The catalog loads Pandera only when you import `daglite.catalog.pandera`.
+Wrap a native dataframe type in `Annotated` to keep that type in the catalog's public interface.
 
 Use standard CPython for the Polars extra on Python 3.14. Polars 2.2 does not publish a wheel for the free-threaded Python 3.14 build.
 
@@ -60,7 +62,7 @@ import pandera.pandas as pa
 
 from daglite.catalog import Catalog, file_field
 from daglite.catalog.formats.pandas import pandas_csv
-from daglite.catalog.integrations.pandera import PanderaValidator
+from daglite.catalog.pandera import PanderaValidator
 
 
 class ReadingSchema(pa.DataFrameModel):
@@ -83,7 +85,7 @@ import pandera.polars as pa
 import polars as pl
 
 from daglite.catalog import Catalog, file_field
-from daglite.catalog.integrations.pandera import PanderaValidator
+from daglite.catalog.pandera import PanderaValidator
 
 
 schema = pa.DataFrameSchema({"reading": pa.Column(int, pa.Check.ge(0))})

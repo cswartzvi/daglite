@@ -26,7 +26,7 @@ The catalog wheel owns the `daglite.catalog` subtree and leaves `daglite/__init_
 
 `daglite-catalog` requires `pydantic>=2.12,<3`. A base Daglite install can run workflows, tasks, and parallel work without it. Users who previously installed Pydantic manually alongside Daglite need to install `daglite[catalog]` to get the catalog modules.
 
-Use Pydantic for annotation-based parsing, coercion, and strict revalidation. A single validation engine gives catalogs consistent behavior across environments. The only public integration, `daglite.catalog.integrations.pandera.PanderaValidator`, adds Pandera schema checks to `Annotated` fields while preserving the native dataframe type. Applications can use Pydantic and Pandera directly for validation outside catalogs.
+Use Pydantic for annotation-based parsing, coercion, and strict revalidation. A single validation engine gives catalogs consistent behavior across environments. The only public integration, `daglite.catalog.pandera.PanderaValidator`, adds Pandera schema checks to `Annotated` fields while preserving the native dataframe type. Applications can use Pydantic and Pandera directly for validation outside catalogs.
 
 ## Separate notification, policy, and logging
 

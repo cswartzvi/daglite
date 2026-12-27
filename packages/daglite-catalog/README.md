@@ -38,7 +38,7 @@ For dataframe validation, install `daglite-catalog[pandera,pandas]` or
 `daglite-catalog[pandera,polars]`. Both backends use the same validator.
 
 ```python
-from daglite.catalog.integrations.pandera import PanderaValidator
+from daglite.catalog.pandera import PanderaValidator
 ```
 
 To combine catalogs with Daglite workflows, install `daglite[catalog]`. Both

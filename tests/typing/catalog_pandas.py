@@ -7,7 +7,7 @@ import pandera.pandas as pa
 
 from daglite.catalog import Catalog
 from daglite.catalog import catalog_field
-from daglite.catalog.integrations.pandera import PanderaValidator
+from daglite.catalog.pandera import PanderaValidator
 
 
 def check_pandas() -> None:
