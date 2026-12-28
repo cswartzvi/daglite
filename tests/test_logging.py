@@ -314,6 +314,29 @@ class TestLifecycleInit:
         assert len(records) == 4  # One session pair and one task pair, all INFO.
         assert all(record.levelno == logging.INFO for record in records)
 
+    def test_explicit_incremental_config_preserves_inherited_level(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        parent = logging.getLogger("daglite.test")
+        parent.handlers = [caplog.handler]
+        parent.propagate = False
+        parent.setLevel(logging.INFO)
+        child = parent.getChild("shared")
+        child.setLevel(logging.NOTSET)
+        plugins = [
+            LifecycleLoggingPlugin(child.name),
+            LifecycleLoggingPlugin(
+                child.name, level=logging.WARNING, config={"version": 1, "incremental": True}
+            ),
+        ]
+
+        with session(plugins=plugins):
+            child.info("application")
+
+        assert child.level == logging.NOTSET
+        assert caplog.messages[1] == "application"
+        assert len(caplog.messages) == 3
+
     def test_daglite_debug_assigns_handlers(self) -> None:
         with patch.dict(os.environ, {"DAGLITE_DEBUG": "1"}):
             configure_logging()

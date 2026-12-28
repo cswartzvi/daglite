@@ -63,7 +63,8 @@ class LifecycleLoggingPlugin(CentralizedLoggingPlugin):
         """Apply an explicitly supplied configuration before worker levels are captured."""
         if self._config is not None:
             # Support incremental configs without silencing another plugin on this logger.
-            self._logger.setLevel(min(self._logger.level or self._level, self._level))
+            if self._logger.getEffectiveLevel() > self._level:
+                self._logger.setLevel(self._level)
             configure_logging(self._config)
 
     def _log_session(self, message: str) -> None:
