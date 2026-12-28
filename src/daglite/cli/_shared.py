@@ -29,11 +29,13 @@ HELP_FLAGS = ["-h", "--help"]
 
 def setup_cli_plugins() -> None:
     """Auto-register output plugins for CLI runs."""
-    from daglite.logging.plugin import LifecycleLoggingPlugin
+    from daglite.logging import LifecycleLoggingPlugin
+    from daglite.logging import configure_logging
     from daglite.plugins.manager import has_plugin
     from daglite.plugins.manager import register_plugins
 
     if not has_plugin(LifecycleLoggingPlugin):
+        configure_logging()
         register_plugins(LifecycleLoggingPlugin())
 
 

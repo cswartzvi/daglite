@@ -23,6 +23,7 @@ from daglite._transport import WorkerSender
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
+from daglite.logging import configure_logging
 from daglite.logging._handlers import WorkerLog
 from daglite.logging._handlers import WorkerLogHandler
 from daglite.logging._receiver import snapshot_worker_log_levels
@@ -258,19 +259,96 @@ class TestCentralizedLoggingPlugin:
 
 
 class TestLifecycleInit:
-    def test_custom_level(self) -> None:
-        LifecycleLoggingPlugin(
-            name="test.lifecycle", level=logging.DEBUG, config={"version": 1, "incremental": True}
+    def test_explicit_config_and_custom_level_apply_on_session_setup(self) -> None:
+        logger = logging.getLogger("daglite.test.lifecycle")
+        logger.setLevel(logging.WARNING)
+        plugin = LifecycleLoggingPlugin(
+            name=logger.name, level=logging.DEBUG, config={"version": 1, "incremental": True}
         )
-        assert logging.getLogger("test.lifecycle").level == logging.DEBUG
+        assert logger.level == logging.WARNING
+        with session(plugins=plugin):
+            assert logger.level == logging.DEBUG
+
+    def test_default_plugin_preserves_application_logging(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        root = logging.getLogger()
+        handlers = root.handlers[:]
+        level = root.level
+        lifecycle = logging.getLogger("daglite.lifecycle")
+        lifecycle.handlers = [caplog.handler]
+        lifecycle.setLevel(logging.WARNING)
+        lifecycle.propagate = False
+        plugin = LifecycleLoggingPlugin()
+
+        with session(plugins=plugin):
+            assert root.handlers == handlers
+            assert root.level == level
+            assert lifecycle.handlers == [caplog.handler]
+            assert lifecycle.level == logging.WARNING
+        assert not caplog.records
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_plugins_sharing_a_logger_keep_their_own_levels(
+        self, reverse: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        logger = logging.getLogger("daglite.test.shared")
+        logger.handlers = [caplog.handler]
+        logger.propagate = False
+        logger.setLevel(logging.DEBUG)
+        plugins = [
+            LifecycleLoggingPlugin(logger.name, level=logging.INFO),
+            LifecycleLoggingPlugin(logger.name, level=logging.WARNING),
+        ]
+        if reverse:
+            plugins.reverse()
+
+        @task
+        def run() -> int:
+            return 6
+
+        with session(plugins=plugins):
+            assert run() == 6
+        records = [record for record in caplog.records if record.name == logger.name]
+        assert len(records) == 4  # One session pair and one task pair, all INFO.
+        assert all(record.levelno == logging.INFO for record in records)
 
     def test_daglite_debug_assigns_handlers(self) -> None:
         with patch.dict(os.environ, {"DAGLITE_DEBUG": "1"}):
-            LifecycleLoggingPlugin()
+            configure_logging()
         base = logging.getLogger("daglite")
         lifecycle = logging.getLogger("daglite.lifecycle")
         assert len(base.handlers) > 0
         assert base.handlers == lifecycle.handlers
+
+
+def test_reporting_failures_do_not_change_session_outcomes() -> None:
+    seen: list[str] = []
+
+    class BrokenHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.getMessage())
+            raise SystemExit("logging failed")
+
+    logger = logging.getLogger("daglite")
+    logger.handlers = [BrokenHandler()]
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    plugin = LifecycleLoggingPlugin()
+
+    @task
+    def run() -> int:
+        return 6
+
+    with session(plugins=plugin):
+        assert run() == 6
+    with pytest.raises(ValueError, match="workflow failed"):
+        with session(plugins=plugin):
+            raise ValueError("workflow failed")
+    assert any("Starting task" in message for message in seen)
+    assert any("Completed task" in message for message in seen)
+    assert sum("ended after" in message for message in seen) == 2
+    assert "Could not log session boundary" in seen
 
 
 @pytest.mark.parametrize(
@@ -327,6 +405,7 @@ def test_lifecycle_logger_formats_task_events(
                 task_id=uuid4(),
                 name="load",
                 backend="inline",
+                timestamp=123.456,
                 **transition,
             )
         )
@@ -335,13 +414,15 @@ def test_lifecycle_logger_formats_task_events(
     assert len(records) == 3
     assert records[0].getMessage() == f"Starting session {ctx.session_id}"
     assert records[1].levelno == level
+    assert records[1].created == 123.456
+    assert records[1].msecs == 456
     assert records[1].getMessage() == f"Task 'load' - {message}"
-    assert records[2].getMessage().startswith(f"Session {ctx.session_id} completed in ")
+    assert records[2].getMessage().startswith(f"Session {ctx.session_id} ended after ")
 
 
 def test_bundled_handlers_all_supply_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
-    LifecycleLoggingPlugin()
+    configure_logging()
     for name in ("", "daglite.lifecycle", "daglite.tasks"):
         logger = logging.getLogger(name)
         assert logger.handlers
@@ -353,6 +434,7 @@ def test_bundled_handlers_all_supply_context(tmp_path: Path, monkeypatch: pytest
 
 def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
+    configure_logging()
     plugin = LifecycleLoggingPlugin()
 
     @task
@@ -427,6 +509,7 @@ def test_bundled_console_renders_task_keys_literally(
     backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    configure_logging()
     plugin = LifecycleLoggingPlugin()
     handler = next(h for h in logging.getLogger().handlers if isinstance(h, RichHandler))
     console = Console(record=True, width=200, force_terminal=False)

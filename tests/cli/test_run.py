@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -227,6 +228,17 @@ class TestDescribeCommand:
 class TestSetupCliPlugins:
     """Tests for setup_cli_plugins() in _shared.py."""
 
+    def test_cli_installs_bundled_logging(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(SystemExit) as exc_info:
+            main(["run", "tests.examples.workflows:math_workflow", "--x", "5", "--y", "10"])
+        assert exc_info.value.code == 0
+        text = (tmp_path / "run.log").read_text(encoding="utf-8")
+        assert text.count("Starting session") == 1
+        assert "Starting task" in text
+
     def test_skips_registration_when_plugin_already_present(self):
         """Calling setup_cli_plugins twice must not re-register the plugin."""
         from daglite.cli._shared import setup_cli_plugins
@@ -237,8 +249,10 @@ class TestSetupCliPlugins:
         register_plugins(LifecycleLoggingPlugin())
         assert has_plugin(LifecycleLoggingPlugin)
 
+        handlers = logging.getLogger().handlers[:]
         setup_cli_plugins()
         assert has_plugin(LifecycleLoggingPlugin)
+        assert logging.getLogger().handlers == handlers
 
 
 class TestParseParamValue:

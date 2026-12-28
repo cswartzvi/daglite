@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
+from contextlib import suppress
 from contextvars import copy_context
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -210,7 +211,8 @@ def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
         except Exception:
             if not body_failed:
                 raise
-            logger.exception("Session end hook failed while handling a session error")
+            with suppress(Exception, asyncio.CancelledError, SystemExit):
+                logger.exception("Session end hook failed while handling a session error")
 
 
 def _stop_processors(ctx: SessionContext, mgr: BackendManager) -> None:
@@ -244,4 +246,5 @@ def _stop_resource(name: str, stop: Callable[[], None]) -> None:
     try:
         stop()
     except Exception:
-        logger.exception("Failed to stop %s", name)
+        with suppress(Exception, asyncio.CancelledError, SystemExit):
+            logger.exception("Failed to stop %s", name)
