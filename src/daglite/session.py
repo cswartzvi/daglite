@@ -37,18 +37,16 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
+from contextlib import suppress
 from contextvars import copy_context
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
 from uuid import uuid4
 
-from pluggy import PluginManager
-
 from daglite._context import SessionContext
-from daglite._transport import Transport
+from daglite._coordinator import Coordinator
 from daglite.cache.store import CacheStore
-from daglite.plugins._events import TaskPublisher
+from daglite.plugins.manager import build_plugin_manager
 from daglite.settings import DagliteSettings
 
 if TYPE_CHECKING:
@@ -147,47 +145,22 @@ def _build_context(
     backend = backend if backend is not None else settings.backend
 
     session_id = uuid4()
-    plugin_manager, transport, publisher = _setup_plugins(plugins, session_id)
+    plugin_manager = build_plugin_manager(plugins)
+    coordinator = Coordinator(session_id, plugin_manager.list_name_plugin())
 
     cache_store = _resolve_cache_store(cache_store, settings)
 
     context = SessionContext(
         plugin_manager=plugin_manager,
-        _task_publisher=publisher,
+        _coordinator=coordinator,
         session_id=session_id,
         backend=backend,
         cache_store=cache_store,
         settings=settings,
-        _transport=transport,
         timestamp=timestamp,
     )
 
     return context
-
-
-def _setup_plugins(
-    plugins: object | None, session_id: UUID
-) -> tuple[PluginManager, Transport, TaskPublisher | None]:
-    """Connect both destinations to one consumer, preserving each worker's send order."""
-    from daglite.logging._worker import WorkerLog
-    from daglite.logging._worker import worker_log_receiver
-    from daglite.plugins._events import EventDispatcher
-    from daglite.plugins.manager import build_plugin_manager
-
-    plugin_manager = build_plugin_manager(plugins)
-    registered = plugin_manager.list_name_plugin()
-    events = EventDispatcher(registered)
-    replay = worker_log_receiver(plugin for _, plugin in registered)
-
-    def deliver(message: object) -> None:
-        if isinstance(message, WorkerLog):
-            replay(message)
-        else:
-            events.dispatch(message)
-
-    transport = Transport(deliver)
-    publisher = TaskPublisher(session_id, transport.dispatch) if events.has_task_observers else None
-    return plugin_manager, transport, publisher
 
 
 def _resolve_cache_store(cache: str | CacheStore | None, settings: Any) -> CacheStore | None:
@@ -222,7 +195,7 @@ def _active_backend_manager(ctx: SessionContext) -> Generator[BackendManager, No
 @contextmanager
 def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
     """Pair the session hooks with the transport active at startup."""
-    ctx._transport.start()
+    ctx._coordinator.start()
     started_at = time.perf_counter()
     ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
     body_failed = False
@@ -238,13 +211,14 @@ def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
         except Exception:
             if not body_failed:
                 raise
-            logger.exception("Session end hook failed while handling a session error")
+            with suppress(Exception, asyncio.CancelledError, SystemExit):
+                logger.exception("Session end hook failed while handling a session error")
 
 
 def _stop_processors(ctx: SessionContext, mgr: BackendManager) -> None:
     """Stop backends before draining their remaining notifications."""
     with ExitStack() as cleanup:
-        cleanup.callback(_stop_resource, "transport", ctx._transport.stop)
+        cleanup.callback(_stop_resource, "transport", ctx._coordinator.stop)
         cleanup.callback(_stop_resource, "backend manager", mgr.close)
 
 
@@ -272,4 +246,5 @@ def _stop_resource(name: str, stop: Callable[[], None]) -> None:
     try:
         stop()
     except Exception:
-        logger.exception("Failed to stop %s", name)
+        with suppress(Exception, asyncio.CancelledError, SystemExit):
+            logger.exception("Failed to stop %s", name)

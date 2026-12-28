@@ -15,6 +15,7 @@ from uuid import uuid4
 from typing_extensions import Self, override
 
 if TYPE_CHECKING:
+    from daglite._coordinator import Coordinator
     from daglite._transport import Transport
     from daglite.cache.store import CacheStore
     from daglite.plugins._events import TaskPublisher
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 else:
     CacheStore = Any
     PluginManager = Any
+    Coordinator = Any
     Transport = Any
     TaskPublisher = Any
     DagliteSettings = Any
@@ -85,8 +87,7 @@ class SessionContext(BaseContext):
 
     Attributes:
         plugin_manager: Pluggy plugin manager for the session.
-        _transport: Coordinator consumer owned by this session.
-        _task_publisher: Local task event destination when this session has subscribers.
+        _coordinator: Session reporting and notification routing.
         session_id: Unique identifier for this session.
         backend: Default backend for submissions, or `None` when inheriting from settings.
         cache_store: Default cache store to use for tasks, or `None` when inheriting from settings.
@@ -97,13 +98,22 @@ class SessionContext(BaseContext):
     __var__ = ContextVar("session_context", default=None)
 
     plugin_manager: PluginManager
-    _transport: Transport = field(repr=False)
-    _task_publisher: TaskPublisher | None = field(repr=False)
+    _coordinator: Coordinator = field(repr=False)
     session_id: UUID = field(default_factory=uuid4)
     backend: str | None = None
     cache_store: CacheStore | None = None
     settings: DagliteSettings = field(default_factory=lambda: DagliteSettings())
     timestamp: float = field(default_factory=time.time)
+
+    @property
+    def _transport(self) -> Transport:
+        """Return the session transport shared by local and process producers."""
+        return self._coordinator.transport
+
+    @property
+    def _task_publisher(self) -> TaskPublisher | None:
+        """Return the active destination for local task events."""
+        return self._coordinator.publisher
 
 
 @dataclass

@@ -74,7 +74,7 @@ Retest queue overflow, invalid messages, worker loss, log replay and draining ac
 #### Plugin PR 3.1 — share transport for worker logs and lifecycle events ([#108](https://github.com/cswartzvi/daglite/pull/108))
 
 - [x] Move serialization, queues and draining into `daglite._transport`. Keep one FIFO queue per process backend for worker logs and events, and one consumer per session.
-- [x] Route messages on the coordinator. Keep log capture and replay in `logging/_worker.py` and typed event dispatch in `plugins/_events.py`. Forward process logs even when there are no task subscribers.
+- [x] Route messages on the coordinator. Keep log capture and replay in the logging package and typed event dispatch in the plugins package. Forward process logs even when there are no task subscribers.
 - [x] Verify that worker logs stay between the corresponding task start and completion messages, even during a burst with a blocked subscriber. Test handler failure, failed pool startup and worker loss. Drain accepted messages before final session hooks.
 - [x] Isolate `SystemExit` in event subscribers and log replay. If the consumer fails, stop forwarding and report incomplete delivery during cleanup. Attach the worker queue after pool construction so failed startup can return while a callback is running.
 
@@ -84,6 +84,15 @@ Retest queue overflow, invalid messages, worker loss, log replay and draining ac
 
 - [x] Keep normalization on read and assignment. Reject cached field and partition values that still need coercion or filtering, preserving the original object for correction and retry.
 - [x] Check that failed validation prevents all selected writes and that rechecking a Polars lazy frame leaves its rows unevaluated.
+
+#### Plugin PR 3.3 — ordered session logging and observer isolation
+
+- [x] Move notification routing into the session coordinator. Separate event definitions from dispatch and log capture from replay.
+- [x] Order task transitions, forwarded worker logs and participating application handlers in one session stream. Verify the caller's receipt follows task completion for inline, thread, process, mixed and async execution.
+- [x] Run ordinary event subscribers independently of the log writer. Drain both before final session hooks. Exercise blocked callbacks and recovery after an IPC failure.
+- [x] Make logging configuration explicit while retaining the CLI preset. Document [handler setup](api-reference/logging.md#ordered-session-logs) and [one result's path](architecture.md#follow-one-result).
+
+Leave progress and console presentation to reporting work after Parallel PR 1 establishes authoritative result tracking.
 
 #### Plugin PR 4 — standalone catalog instrumentation
 

@@ -1,4 +1,4 @@
-"""Logging configuration for the lifecycle plugin."""
+"""Explicit application and CLI logging configuration."""
 
 from __future__ import annotations
 
@@ -25,8 +25,14 @@ class TaskFormatter(logging.Formatter):
         return super().formatMessage(record)
 
 
-def configure_lifecycle_logging(config: dict[str, Any] | None) -> None:
-    """Apply the supplied logging configuration or the bundled CLI preset."""
+def configure_logging(config: dict[str, Any] | None = None) -> None:
+    """
+    Configure process-wide Python logging for a CLI or application.
+
+    Args:
+        config: Settings for `logging.config.dictConfig`. When omitted, apply
+            Daglite's bundled console and rotating file handlers.
+    """
     if config is None:
         with Path(__file__).with_name("logging.json").open(encoding="utf-8") as stream:
             preset: dict[str, Any] = json.load(stream)

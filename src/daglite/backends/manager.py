@@ -184,7 +184,7 @@ class BackendManager:
         """Stop the backends or, for session teardown, wait for an existing shutdown."""
         # A backend can be waiting for this very callback to finish draining its queue.
         if self._session is not None:
-            self._session._transport.check_can_wait()
+            self._session._coordinator.check_can_wait()
 
         caller = threading.get_ident()
         with self._lock:

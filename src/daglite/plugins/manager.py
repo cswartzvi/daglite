@@ -12,7 +12,7 @@ from pluggy import PluginManager
 from pluggy import PluginValidationError
 
 from daglite.plugins._decorators import reject_reporter
-from daglite.plugins._lifecycle import build_event_manager
+from daglite.plugins._dispatcher import build_event_manager
 from daglite.plugins._worker import WorkerPluginError
 from daglite.plugins.base import SerializablePlugin
 from daglite.plugins.base import WorkerPluginProvider

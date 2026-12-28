@@ -6,16 +6,169 @@ import logging
 import pickle
 from asyncio import CancelledError
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from ctypes import c_bool
 from queue import Queue
 from threading import Event
 from threading import get_ident
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from unittest.mock import Mock
 
 import pytest
 
 from daglite._transport import Transport
 from daglite._transport import WorkerSender
+
+
+def test_consumer_does_not_inherit_the_producer_context() -> None:
+    active = ContextVar("active", default=False)
+    observed: list[bool] = []
+    transport = Transport(lambda _: observed.append(active.get()))
+    token = active.set(True)
+    try:
+        transport.start()
+        transport.dispatch("message")
+        transport.stop()
+        assert active.get()
+    finally:
+        active.reset(token)
+    assert observed == [False]
+
+
+def test_switching_to_a_shared_fifo_preserves_local_and_worker_order() -> None:
+    entered, release = Event(), Event()
+    received: list[object] = []
+
+    def handle(message: object) -> None:
+        if message == "before":
+            entered.set()
+            assert release.wait(timeout=5)
+        received.append(message)
+
+    manager = MagicMock()
+    manager.__enter__.return_value = manager
+    manager.Queue.return_value = Queue()
+    context = SimpleNamespace(Manager=lambda: manager, RawValue=lambda kind: kind())
+    # Local objects should not need to be picklable when a process pool is active.
+    marker = Event()
+    transport = Transport(handle)
+    transport.start()
+    try:
+        transport.dispatch("before")
+        assert entered.wait(timeout=5)
+        transport.dispatch(1)
+        transport.dispatch(2)
+        with transport.worker_sender(context) as first:
+            pass
+        first.send("worker-one")
+        transport.dispatch(marker)
+        with transport.worker_sender(context) as second:
+            pass
+        second.send("worker-two")
+        first.send("worker-three")
+        transport.dispatch("received")
+        manager.Queue.assert_called_once()
+        manager.__exit__.assert_not_called()
+    finally:
+        release.set()
+        transport.stop()
+    assert received == [
+        "before",
+        1,
+        2,
+        "worker-one",
+        marker,
+        "worker-two",
+        "worker-three",
+        "received",
+    ]
+    manager.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["send", "receive"])
+def test_failed_ipc_preserves_local_messages(
+    failure: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    entered, release = Event(), Event()
+    received: list[object] = []
+
+    def handle(message: object) -> None:
+        if message == "before":
+            entered.set()
+            assert release.wait(timeout=5)
+        received.append(message)
+
+    manager = MagicMock()
+    queue = manager.__enter__.return_value.Queue.return_value
+    queue.get_nowait.side_effect = EOFError
+    context = SimpleNamespace(Manager=lambda: manager, RawValue=lambda kind: kind())
+    transport = Transport(handle)
+    transport.start()
+    try:
+        transport.dispatch("before")
+        assert entered.wait(timeout=5)
+        with transport.worker_sender(context) as sender:
+            pass
+        transport.dispatch("accepted")
+        if failure == "send":
+            queue.put_nowait.side_effect = BrokenPipeError
+        transport.dispatch("current")
+        transport.dispatch("after")
+    finally:
+        release.set()
+        transport.stop()
+    assert sender.failed.value
+    assert received == ["before", "accepted", "current", "after"]
+    assert "Worker transport closed" in caplog.text
+
+
+def test_failed_ticket_send_drains_accepted_messages_before_local_fallback() -> None:
+    entered, release, drained = Event(), Event(), Event()
+    received: list[object] = []
+
+    def handle(message: object) -> None:
+        if message == "hold":
+            entered.set()
+            assert release.wait(timeout=5)
+        received.append(message)
+        if message == "fallback":
+            drained.set()
+
+    # Separate manager proxy connections let reads keep working after a failed write.
+    manager = MagicMock()
+    queue = Mock(wraps=Queue())
+    manager.__enter__.return_value.Queue.return_value = queue
+    context = SimpleNamespace(Manager=lambda: manager, RawValue=lambda kind: kind())
+    transport = Transport(handle)
+    transport.start()
+    try:
+        transport.dispatch("hold")
+        assert entered.wait(timeout=5)
+        with transport.worker_sender(context) as sender:
+            pass
+        sender.send("completed")
+        transport.dispatch("received")
+        sender.send("worker")
+        queue.put_nowait.side_effect = BrokenPipeError
+        transport.dispatch("failed ticket")
+        assert sender.failed.value
+        transport.dispatch("fallback")
+        release.set()
+        assert drained.wait(timeout=5)
+        transport.dispatch("later")
+    finally:
+        release.set()
+        transport.stop()
+    assert received == [
+        "hold",
+        "completed",
+        "received",
+        "worker",
+        "failed ticket",
+        "fallback",
+        "later",
+    ]
 
 
 def test_local_and_worker_messages_share_a_consumer() -> None:

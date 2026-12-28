@@ -23,7 +23,7 @@ from daglite.backends.base import Backend
 from daglite.plugins._worker import WorkerPluginError
 
 if TYPE_CHECKING:
-    from daglite.logging._worker import WorkerLogLevels
+    from daglite.logging._handlers import WorkerLogLevels
 
 _process_plugin_error: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_process_plugin_error", default=None
@@ -99,7 +99,6 @@ class ProcessBackend(Backend):
 
     _executor: ProcessPoolExecutor
     _mp_context: Any
-    _queue_cleanup: ExitStack
 
     @staticmethod
     def _determine_mp_context() -> Any:
@@ -124,7 +123,6 @@ class ProcessBackend(Backend):
     @override
     def _start(self, *, context: BackendContext) -> None:
         self._mp_context = self._determine_mp_context()
-        self._queue_cleanup = ExitStack()
 
         if self._session is not None:
             self._start_with_session(context)
@@ -133,48 +131,32 @@ class ProcessBackend(Backend):
 
     def _start_with_session(self, context: BackendContext) -> None:
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
-        from ctypes import c_bool
-
-        from daglite.logging._worker import snapshot_worker_log_levels
+        from daglite.logging._receiver import snapshot_worker_log_levels
 
         assert self._session is not None
         context_data = context.to_dict()
         plugins = (plugin for _, plugin in self._session.plugin_manager.list_name_plugin())
         log_levels = snapshot_worker_log_levels(plugins)
 
+        publisher = self._session._task_publisher
         with ExitStack() as cleanup:
-            # Stop the pool, drain the shared queue, then release the queue server.
-            manager = cleanup.enter_context(self._mp_context.Manager())
-            queue = manager.Queue()
-            # Only the coordinator writes this flag. A worker killed mid-check
-            # cannot leave a lock held, as it could with multiprocessing.Event.
-            failed = self._mp_context.RawValue(c_bool)
-            publisher = self._session._task_publisher
-            payload = _ProcessPayload(
-                context_data=context_data,
-                sender=WorkerSender(queue, failed),
-                task_session_id=publisher.session_id if publisher is not None else None,
-                log_levels=log_levels,
-            )
-
-            executor = ProcessPoolExecutor(
-                max_workers=self._settings.max_parallel_processes,
-                mp_context=self._mp_context,
-                initializer=_process_initializer,
-                initargs=(payload,),
-            )
-            # Workers start on first submission. A failed constructor must never
-            # wait on a consumer callback while the backend manager lock is held.
-            transport = self._session._transport
-            try:
-                source_id = transport.add_source(queue, failed)
-            except BaseException:
-                executor.shutdown(wait=True)
-                raise
-            if source_id is not None:
-                cleanup.callback(transport.remove_source, source_id)
+            # Workers start on the first submission, after the FIFO is attached.
+            with self._session._transport.worker_sender(self._mp_context) as sender:
+                payload = _ProcessPayload(
+                    context_data=context_data,
+                    sender=sender,
+                    task_session_id=publisher.session_id if publisher is not None else None,
+                    log_levels=log_levels,
+                )
+                executor = ProcessPoolExecutor(
+                    max_workers=self._settings.max_parallel_processes,
+                    mp_context=self._mp_context,
+                    initializer=_process_initializer,
+                    initargs=(payload,),
+                )
+                cleanup.callback(executor.shutdown, wait=True)
             self._executor = executor
-            self._queue_cleanup = cleanup.pop_all()
+            cleanup.pop_all()
 
     def _start_bare(self) -> None:  # pragma: no cover - bare process backend
         """Set up the process pool without session infrastructure."""
@@ -186,9 +168,8 @@ class ProcessBackend(Backend):
     @override
     def _stop(self) -> None:
         if self._session is not None:
-            self._session._transport.check_can_wait()
-        with self._queue_cleanup:
-            self._executor.shutdown(wait=True)
+            self._session._coordinator.check_can_wait()
+        self._executor.shutdown(wait=True)
 
     @override
     def _submit(
@@ -242,7 +223,7 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     context variable so that tasks have access to session infrastructure (events, plugins,
     cache).
     """
-    from daglite.logging._worker import install_worker_log_forwarding
+    from daglite.logging._handlers import install_worker_log_forwarding
     from daglite.plugins._events import TaskPublisher
 
     install_worker_log_forwarding(payload.sender.send, payload.log_levels)

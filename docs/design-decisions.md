@@ -30,9 +30,13 @@ Use Pydantic for annotation-based parsing, coercion, and strict revalidation. A 
 
 ## Separate notification, policy, and logging
 
-One consumer dispatches notification events to coordinator plugins. That lets stateful handlers rely on serialized dispatch and gives shutdown a point at which it can confirm handler completion. Let synchronous hooks control policy where their contract allows it. Run observability outside task retry decisions.
+Keep synchronous policy hooks at the execution site. Separate task results from reporting so a subscriber can wait for a result without blocking the worker that produces it. A logging failure must never cause a successful computation to run again.
 
-Send worker logs and task events through the same FIFO queue for each process backend. This keeps a worker's accepted progress logs between its task start and completion events. Let reporting queues grow during bursts so producers can finish even when a subscriber is waiting for a result. Sustained overload can exhaust memory. Install forwarding at worker startup and keep handlers and formatting under coordinator control.
+Use one ordered stream per session for lifecycle notifications, worker logs and participating application handlers. Two independent queues let a caller's log overtake the worker's completion. Waiting for all subscribers before returning a result can deadlock. Ordering at submission allows both results and logs to advance while a subscriber is busy.
+
+Start with an in-memory queue. The first process pool creates a FIFO managed by the session, shared across pools and restarts. Drain earlier local messages first. Each subsequent local submission reserves a position in the FIFO with a small marker while its handler and payload stay in memory. This adds one IPC call per local submission after a process pool opens, but avoids serializing application handlers. If the connection breaks, drain readable records before delivering remaining local payloads.
+
+Give ordinary event subscribers a separate serial consumer so they cannot stall logging. Both queues can grow during bursts. A sustained backlog can exhaust memory and delay shutdown. The CLI configures its own handlers. Application code decides which handlers to route through the session.
 
 Applications register each plugin once. Plugin authors supply a task-side component when they need hooks to run with the task. Rebuild that component under the same registration name in each process, and leave coordinator state with its owner.
 
