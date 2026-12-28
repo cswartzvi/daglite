@@ -168,7 +168,7 @@ class ProcessBackend(Backend):
     @override
     def _stop(self) -> None:
         if self._session is not None:
-            self._session._transport.check_can_wait()
+            self._session._coordinator.check_can_wait()
         self._executor.shutdown(wait=True)
 
     @override

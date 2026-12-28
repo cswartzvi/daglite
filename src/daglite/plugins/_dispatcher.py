@@ -43,18 +43,27 @@ def build_event_manager(plugins: Sequence[tuple[str, object]]) -> PluginManager:
     return manager
 
 
+def is_valid_event(event: object) -> bool:
+    """Check an incoming snapshot once before routing it to any subscribers."""
+    if isinstance(event, (TaskEvent, CatalogEvent)) and event.schema_version == 1:
+        return True
+    logger.warning("Ignoring an invalid plugin event envelope")
+    return False
+
+
 class EventDispatcher:
     """Route supported lifecycle snapshots to the session's coordinator plugins."""
 
     def __init__(self, plugins: Sequence[tuple[str, object]]) -> None:
         self._observers = build_event_manager(plugins)
         self.has_task_observers = bool(self._observers.hook.task.get_hookimpls())
+        self.has_observers = self.has_task_observers or bool(
+            self._observers.hook.catalog.get_hookimpls()
+        )
 
     def dispatch(self, event: object) -> None:
-        """Validate the event family and schema before invoking its subscribers."""
-        if isinstance(event, TaskEvent) and event.schema_version == 1:
+        """Route a validated event to the matching subscribers."""
+        if isinstance(event, TaskEvent):
             self._observers.hook.task(event=event)
-        elif isinstance(event, CatalogEvent) and event.schema_version == 1:
+        elif isinstance(event, CatalogEvent):
             self._observers.hook.catalog(event=event)
-        else:
-            logger.warning("Ignoring an invalid plugin event envelope")

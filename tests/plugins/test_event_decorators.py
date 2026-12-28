@@ -10,6 +10,7 @@ from ctypes import c_bool
 from functools import partial
 from importlib.util import find_spec
 from queue import Queue
+from threading import Event
 from threading import Lock
 from threading import get_ident
 from uuid import UUID
@@ -184,12 +185,14 @@ def test_worker_messages_reach_original_observers_without_serializing_their_stat
     class Observer:
         def __init__(self) -> None:
             self.lock = Lock()
+            self.handled = Event()
             self.tasks: list[TaskEvent] = []
 
         @event.task
         def record(self, event: TaskEvent) -> None:
             with self.lock:
                 self.tasks.append(event)
+                self.handled.set()
 
     class Mixed(Observer):
         def create_worker_plugin(self) -> SerializablePlugin:
@@ -208,6 +211,8 @@ def test_worker_messages_reach_original_observers_without_serializing_their_stat
         queue.put(pickle.dumps(_catalog(ctx.session_id)))
         queue.put(pickle.dumps(task))
         ctx._transport.remove_source(source)
+        # The source drains into an independent subscriber queue.
+        assert mixed.handled.wait(timeout=5)
         assert observer.tasks == mixed.tasks == [task]
 
 

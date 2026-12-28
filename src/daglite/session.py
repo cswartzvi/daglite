@@ -195,7 +195,7 @@ def _active_backend_manager(ctx: SessionContext) -> Generator[BackendManager, No
 @contextmanager
 def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
     """Pair the session hooks with the transport active at startup."""
-    ctx._transport.start()
+    ctx._coordinator.start()
     started_at = time.perf_counter()
     ctx.plugin_manager.hook.before_session_start(session_id=ctx.session_id)
     body_failed = False
@@ -218,7 +218,7 @@ def _session_reporting(ctx: SessionContext) -> Generator[None, None, None]:
 def _stop_processors(ctx: SessionContext, mgr: BackendManager) -> None:
     """Stop backends before draining their remaining notifications."""
     with ExitStack() as cleanup:
-        cleanup.callback(_stop_resource, "transport", ctx._transport.stop)
+        cleanup.callback(_stop_resource, "transport", ctx._coordinator.stop)
         cleanup.callback(_stop_resource, "backend manager", mgr.close)
 
 
