@@ -2,6 +2,12 @@
 
 Daglite now publishes task lifecycle events itself. Plugins can subscribe to these events or run synchronous hooks where a task executes. Both use Pluggy. The beta removes custom topics, the event registry and the `reporter` hook argument.
 
+## Configure logging at startup
+
+Constructing `LifecycleLoggingPlugin()` now leaves application logging unchanged. If you relied on automatic console and file output in a Python application, call `daglite.logging.configure_logging()` once before opening a session. The CLI continues to install its preset automatically.
+
+For a custom configuration, pass your `dictConfig` dictionary to `configure_logging(config)`. Existing `LifecycleLoggingPlugin(config=...)` calls apply the configuration during session setup. Remove that argument if your application already configures logging.
+
 ## Replace a topic with a subscription
 
 For example, a plugin might have counted completions by forwarding a message from a worker hook to a registered handler.

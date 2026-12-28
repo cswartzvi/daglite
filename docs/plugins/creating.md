@@ -104,21 +104,23 @@ Generators begin on the first pull. Each yield calls the local `@hook.on_task_yi
 
 Use one synchronous method with signature `(self, event)` per event family on a plugin. Daglite rejects duplicate subscriptions at session setup. The second family, `@event.catalog`, accepts a `CatalogEvent`. Automatic catalog publication is planned separately.
 
-Daglite uses a separate Pluggy namespace to call subscribers in plugin registration order on the session's coordinator thread. If a subscriber raises an exception, including `SystemExit`, Daglite logs the error and continues to the next subscriber. A synchronous hook can still raise `SystemExit` at the call site. An observer can share state with its own `@hook.after_session_end` method. An observer-only plugin needs no worker component.
+Daglite calls ordinary subscribers in plugin registration order on a dedicated coordinator thread. If a subscriber raises an exception, including `SystemExit`, Daglite logs the error and continues to the next subscriber. A synchronous hook can still raise `SystemExit` at the call site. An observer can share state with its own `@hook.after_session_end` method. An observer-only plugin needs no worker component.
 
 Read the collected events after the session exits. A task can return before its subscribers finish. A worker can also complete a computation and fail to serialize its result. Use the task call or future to determine whether the caller received the result. If `gather_tasks` fails or is cancelled, it cancels and awaits its unfinished children before propagating the original error.
 
 ## Delivery and shutdown
 
-One coordinator thread per session dispatches lifecycle events and replays [process logs](built-in.md#worker-logging). Inline and thread-backed tasks share a local event queue. Each process backend has one FIFO queue for both task events and log records.
+Each session orders accepted task events, [process logs](built-in.md#worker-logging) and [managed application logs](../api-reference/logging.md#ordered-session-logs) in one queue. Concurrent tasks can interleave. A task can return as soon as its result is ready, even while output is pending.
 
-Daglite processes accepted messages from each producer in the order sent, including forwarded logs between a task's start and completion events. Messages from different producers can interleave. A slow subscriber or logging handler can delay both kinds of messages.
+The `DagliteLogs` thread handles log records and renders lifecycle messages in place. It passes events to a separate `DagliteEvents` thread when ordinary subscribers are present. A slow subscriber can delay other subscribers without holding up logging. A slow log handler can delay subsequent events. See [how one result reaches the caller and the log](../architecture.md#follow-one-result).
 
-Both queues grow in memory as messages arrive. If a worker logs faster than the coordinator can replay the records, the task's `completed` event waits behind those records. Daglite imposes no message limit. A sustained backlog can exhaust memory and prolong shutdown. Keep handlers short and filter noisy loggers before starting the process pool.
+Event methods on `LifecycleLoggingPlugin` and its subclasses run on the log thread. Put unrelated work in a separate subscriber so the writer can keep up.
+
+Both queues grow in memory as messages arrive. A sustained backlog can exhaust memory and prolong shutdown. Keep handlers short and filter noisy loggers before starting the process pool.
 
 Daglite uses Python pickle between trusted local processes. Workers log serialization failures locally. If a worker exits abruptly, notifications already accepted by the queue remain available for dispatch. A notification still in transit may be lost.
 
-If a log handler raises `SystemExit` during replay, the consumer continues with the next message. If the consumer thread itself fails, Daglite logs the failure, stops accepting local events and signals workers to stop forwarding. Tasks can still run. Cleanup reports incomplete delivery before the final session hook, so any counts collected by observers can be partial.
+If a log handler raises `SystemExit` during replay, the consumer continues with the next message. If a consumer thread itself fails, Daglite stops accepting messages for that queue. Failure of the logging thread also stops worker forwarding. Tasks can still run. Cleanup reports incomplete delivery before the final session hook, so any counts collected by observers can be partial.
 
 Leave shutdown to the session owner. A subscriber or replay handler that tries to stop its own process backend or backend manager synchronously gets a `RuntimeError` because shutdown would wait for that same callback.
 

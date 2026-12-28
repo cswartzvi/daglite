@@ -11,17 +11,17 @@ flowchart LR
     App["Application code"] --> Runtime["Tasks, workflows, and sessions"]
     App --> Parallel["Parallel API and backends"]
     App --> Catalog["Catalog"]
-    App --> Logging["Python logging"]
+    App --> Handler["SessionLogHandler"]
+    Handler --> Transport
     Runtime --> Cache["Computational cache"]
     Runtime --> Parallel
     Runtime --> Hooks["Synchronous Pluggy hooks"]
     Runtime --> Transport["Session transport"]
     Parallel --> Transport
-    Transport --> Events["Typed event dispatch"]
-    Transport --> LoggingBridge["Worker log replay"]
-    LoggingBridge --> Logging
-    Events --> Lifecycle["Lifecycle logging plugin"]
-    Lifecycle --> Logging
+    Transport --> Coordinator["Session coordinator"]
+    Coordinator --> Output["Lifecycle and application logs"]
+    Coordinator --> Events["Subscriber queue"]
+    Events --> Plugins["Plugin callbacks"]
     Catalog --> Adapters["Validation and format adapters"]
 ```
 
@@ -62,13 +62,48 @@ A workflow reuses an enclosing session by default. An explicit isolated session 
 
 ## Events, hooks, and logging
 
-Each session has one coordinator thread for lifecycle events and forwarded worker logs. Each process backend sends both through a single FIFO queue. `_transport.py` owns the queues, serialization and delivery. `plugins/_events.py` dispatches typed events to subscribers. `logging/_worker.py` captures Python log records in workers and replays them on the coordinator.
+Start with `_coordinator.py` to see where a message goes. The session owns startup and shutdown. A backend returns results through futures. A task can finish before its lifecycle records reach the file or its subscribers run.
 
-Event records carry the schema version, session ID, worker identity, timestamp and task ID where available. See [delivery and shutdown](plugins/creating.md#delivery-and-shutdown) for ordering, limits and failure behavior.
+| Component | Responsibility |
+| --- | --- |
+| `tasks/_execution.py` | Run synchronous hooks at the execution site and publish a snapshot at each transition. |
+| `_transport.py` | Accept local notifications and process messages in order and drain them during shutdown. |
+| `_coordinator.py` | Route each accepted record to its destination. Render lifecycle messages in their original position in the stream. |
+| `logging/_handlers.py` and `logging/_receiver.py` | Capture task context at emission and replay worker logs through the coordinator's named loggers. |
+| `plugins/_events.py` and `plugins/_dispatcher.py` | Define the snapshots and dispatch them to registered subscribers through Pluggy. |
 
-On graceful shutdown, close submissions, stop or join producers as appropriate, and wait for handlers to finish processing accepted events and logs before final reporting. Final reporting and cleanup must still run according to their contracts when a handler, plugin, or backend fails. Coordinator plugins own aggregation state. A plugin author can supply task hooks as a separate component. Each process worker reconstructs that component from configuration under the same registration name.
+### Follow one result
 
-User and library code can use `logging.getLogger(__name__)`. Install forwarding during worker initialization and keep file handlers on the coordinator. Preserve original log metadata and exception information across the transport. Avoid duplicate records and recursive forwarding. Daglite’s bundled handlers use `TaskContextFilter` to fill missing task fields while preserving explicit values and forwarded metadata. Applications can attach the same filter to their own handlers.
+In the [ordered logging example](api-reference/logging.md#ordered-session-logs), the caller maps `double` over `[3]`. Suppose the task runs in a process and a plugin pauses on `started`.
+
+```mermaid
+sequenceDiagram
+    participant Task as Worker
+    participant Q as Session queue
+    participant App as Caller
+    participant Logs as DagliteLogs
+    participant Events as DagliteEvents
+    Task->>Q: started
+    Task->>Q: Computing 3
+    Task->>Q: completed
+    Task-->>App: Future returns 6
+    App->>Q: Received 6
+    Q->>Logs: started
+    Logs--)Events: started
+    Note over Events: Subscriber pauses
+    Logs->>Logs: Write task start
+    Q->>Logs: Computing 3
+    Q->>Logs: completed
+    Logs--)Events: completed
+    Logs->>Logs: Write task completion
+    Q->>Logs: Received 6
+```
+
+This is one possible schedule. The writer can also begin immediately. Either way, the worker submits its completion before returning the value, and the caller queues `Received 6` after obtaining it. Those two facts determine their order in the file. Independent tasks can interleave.
+
+The `DagliteLogs` thread renders task transitions for lifecycle logging plugins and writes ordinary records. A session with other event subscribers starts a second thread, `DagliteEvents`, to call them in registration order. A paused subscriber can delay other subscribers. A slow destination can delay reading later messages. Neither thread must finish before the caller gets the result.
+
+On graceful exit, the session closes submissions, joins producers, drains the ordered stream, drains subscribers and calls the final session hooks. See [delivery and shutdown](plugins/creating.md#delivery-and-shutdown) for failure behavior.
 
 ## Computational cache
 

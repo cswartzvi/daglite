@@ -2,7 +2,7 @@
 
 ## Worker logging
 
-Use Python's standard `logging.getLogger(__name__)`. Inline and thread-backed tasks use your existing logging setup. In a session, process workers forward records to the coordinator through the [same queue as task events](creating.md#delivery-and-shutdown). Forwarding works without a plugin.
+Use Python's standard `logging.getLogger(__name__)`. Inline and thread-backed tasks use your existing logging setup. In a session, process workers automatically forward records to the coordinator through the [same queue as task events](creating.md#delivery-and-shutdown), even without a plugin.
 
 Configure logger levels, formatters and handlers on the coordinator. Workers copy the logger levels when the pool starts so filtered records stay off the queue. Forwarded records retain the original logger name, level, source location, process and thread information, and exception text. Custom record fields must be pickle-serializable.
 
@@ -10,9 +10,11 @@ Configure logger levels, formatters and handlers on the coordinator. Workers cop
 
 ## Lifecycle logging
 
-`LifecycleLoggingPlugin` logs session boundaries through synchronous hooks and receives [task events](creating.md#observe-lifecycle-events) on the coordinator. Each instance receives one copy of each delivered transition. Adding a second logger leaves the number of events seen by other subscribers unchanged. The logger needs no worker component.
+`LifecycleLoggingPlugin` logs session boundaries through synchronous hooks and receives [task events](creating.md#observe-lifecycle-events) on the coordinator. Each instance applies its own minimum level to lifecycle messages. The logger and handler levels also apply. Task records retain the time of the transition even if delivery takes longer.
 
-By default it sends `daglite.lifecycle` and `daglite.tasks` to the Rich console and `run.log`. The root logger sends warnings and above to the console. Pass a `config=` dictionary to use Python’s `dictConfig` with your own handlers. Add [`TaskContextFilter`](../api-reference/logging.md#task-fields) to handlers that need task fields.
+The CLI installs the plugin and bundled logging preset unless you already registered a lifecycle logger. The preset routes `daglite.lifecycle` and `daglite.tasks` to the Rich console and rotating `run.log`. The root logger sends warnings and above to the console.
+
+In a Python application, [configure your own handler](../api-reference/logging.md#ordered-session-logs) or call `daglite.logging.configure_logging()` once at startup to use the CLI preset. Pass `LifecycleLoggingPlugin()` to the session to include lifecycle messages.
 
 ### Migrating logging topics
 

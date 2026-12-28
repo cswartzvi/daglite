@@ -21,6 +21,7 @@ nav = [
     {"Workflows" = "user-guide/workflows.md"},
     {"Composers" = "user-guide/composers.md"},
     {"Sessions" = "user-guide/sessions.md"},
+    {"Runtime architecture" = "architecture.md"},
     {"Backends" = "user-guide/backends.md"},
     {"CLI Reference" = "user-guide/cli.md"},
   ]},
