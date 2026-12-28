@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
+from pydantic import StringConstraints
 from pydantic import ValidationError
 
 from daglite.catalog import Catalog
@@ -16,6 +19,84 @@ from daglite.catalog import subcatalog_field
 
 
 class TestValidation:
+    def test_cached_strings_must_not_need_normalization(self):
+        writes = []
+
+        class Data(Catalog):
+            Label = Annotated[str, StringConstraints(strip_whitespace=True)]
+            labels: dict[str, list[Label]] = catalog_field(writer=lambda v, ctx: writes.append(v))
+
+        data = Data.load()
+        data.labels = {"a": [" one "]}
+        cached = data.labels
+        assert cached == {"a": ["one"]}
+
+        cached["a"].append(" two ")
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert writes == []
+        assert data.labels is cached
+        assert cached["a"] == ["one", " two "]
+
+        data.labels = cached
+        data.save()
+        assert writes == [{"a": ["one", "two"]}]
+
+    def test_equal_numeric_values_still_require_coercion(self):
+        class Data(Catalog):
+            values: list[float] = catalog_field(reader=lambda ctx: [1])
+
+        data = Data.load()
+        assert type(data.values[0]) is float
+        data.values.append(2)
+        with pytest.raises(ValueError, match="cached value"):
+            data.validate()
+        assert type(data.values[1]) is int
+
+    @pytest.mark.parametrize(
+        ("annotation", "entry"),
+        [
+            (dict[float, str], {2: "two"}),
+            (set[float], {2}),
+            (frozenset[float], frozenset({2})),
+            (dict[tuple[float, str], str], {(2, "x"): "two"}),
+            (set[frozenset[float]], {frozenset({2})}),
+            (set[Annotated[str, StringConstraints(strip_whitespace=True)]], {"a", " a "}),
+        ],
+        ids=["dict", "set", "frozenset", "tuple-key", "nested-frozenset", "collapsed-set"],
+    )
+    def test_cached_keys_and_members_must_not_need_normalization(self, annotation, entry):
+        writes = []
+
+        class Data(Catalog):
+            Entry = annotation
+            values: list[Entry] = catalog_field(writer=lambda value, ctx: writes.append(value))
+
+        data = Data.load()
+        data.values = [entry]
+        cached = data.values
+        cached.append(entry)
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert not writes
+        assert data.values is cached
+        assert cached[1] is entry
+
+        cached.pop()
+        data.save()
+        assert len(writes) == 1
+        assert writes[0] is cached
+
+    def test_cached_iterable_is_not_consumed_by_validation(self):
+        class Data(Catalog):
+            values: Iterable[int] = catalog_field(reader=lambda ctx: iter([1, 2]))
+
+        data = Data.load()
+        cached = data.values
+        data.validate()
+        assert data.values is cached
+        assert list(cached) == [1, 2]
+
     def test_cached_mutation_is_rejected_without_replacing_value(self):
         class Data(Catalog):
             values: list[int] = catalog_field(reader=lambda ctx: [1])
@@ -365,6 +446,42 @@ class TestSelectionBoundaries:
         with pytest.raises(ValidationError):
             data.validate()
         assert data.rows[0] is row
+
+    @pytest.mark.parametrize("name", ["label", "alias"])
+    def test_cached_model_fields_and_extras_must_not_need_normalization(self, name):
+        from pydantic import BaseModel
+        from pydantic import ConfigDict
+        from pydantic import Field
+
+        class Row(BaseModel):
+            model_config = ConfigDict(
+                revalidate_instances="always", extra="allow", str_strip_whitespace=True
+            )
+            label: str = Field(exclude=True)
+            if not TYPE_CHECKING:
+                # Pydantic requires a dict here, while BaseModel also permits None.
+                __pydantic_extra__: dict[str, str]
+
+        writes = []
+
+        class Data(Catalog):
+            RowType = Row
+            rows: list[RowType] = catalog_field(writer=lambda rows, ctx: writes.append(rows))
+
+        data = Data.load()
+        data.rows = [Row.model_validate({"label": "one", "alias": "one"})]
+        row = data.rows[0]
+        setattr(row, name, " two ")
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert not writes
+        assert data.rows[0] is row
+        assert getattr(row, name) == " two "
+
+        setattr(row, name, "two")
+        data.save()
+        assert len(writes) == 1
+        assert writes[0][0] is row
 
     def test_partition_invalidation_rejects_ambiguous_keys_without_eviction(self):
         parts = PartitionMap({"one/a": "one/a", "two/a": "two/a"}, reader=lambda p: [p])

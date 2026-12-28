@@ -80,9 +80,14 @@ Retest queue overflow, invalid messages, worker loss, log replay and draining ac
 
 [Delivery preserves each producer's send order](plugins/creating.md#delivery-and-shutdown). Different producers can interleave. Local and process queues grow on demand without a fixed message limit. Slow handlers can increase memory use and delay shutdown.
 
+#### Plugin PR 3.2 — validate cached catalog values before writing
+
+- [x] Keep normalization on read and assignment. Reject cached field and partition values that still need coercion or filtering, preserving the original object for correction and retry.
+- [x] Check that failed validation prevents all selected writes and that rechecking a Polars lazy frame leaves its rows unevaluated.
+
 #### Plugin PR 4 — standalone catalog instrumentation
 
-This work can proceed alongside plugin PRs 1–3.
+Build on the catalog validation checks in plugin PR 3.2.
 
 - [ ] Use private callbacks around actual discovery, reads and writes. Time discovery from before listing or globbing. Preserve field and partition identity, partial saves and original errors. Keep the catalog independent of tasks, sessions and backends.
 - [ ] Isolate standalone logging from the I/O result. Check that a broken log handler cannot repeat a successful append, cached reads emit nothing and failed preflight emits no writes.
