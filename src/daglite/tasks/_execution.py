@@ -21,10 +21,10 @@ from daglite._context import TaskContext
 from daglite.cache import CacheStore
 from daglite.cache.core import CACHE_MISS
 from daglite.exceptions import TaskError
+from daglite.plugins._events import FailureStage
+from daglite.plugins._events import TaskEvent
+from daglite.plugins._events import TaskPhase
 from daglite.plugins._events import TaskPublisher
-from daglite.plugins._lifecycle import FailureStage
-from daglite.plugins._lifecycle import TaskEvent
-from daglite.plugins._lifecycle import TaskPhase
 from daglite.tasks._base import Task
 from daglite.tasks.metadata import TaskMetadata
 

@@ -13,9 +13,9 @@ from typing import Any, TypeVar, overload
 
 from pluggy import HookimplMarker
 
-from daglite.plugins._lifecycle import EVENT_NAMESPACE
-from daglite.plugins._lifecycle import CatalogEvent
-from daglite.plugins._lifecycle import TaskEvent
+from daglite.plugins._dispatcher import EVENT_NAMESPACE
+from daglite.plugins._events import CatalogEvent
+from daglite.plugins._events import TaskEvent
 
 HOOK_NAMESPACE = "daglite"
 _event_impl = HookimplMarker(EVENT_NAMESPACE)

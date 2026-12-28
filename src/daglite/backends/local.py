@@ -23,7 +23,7 @@ from daglite.backends.base import Backend
 from daglite.plugins._worker import WorkerPluginError
 
 if TYPE_CHECKING:
-    from daglite.logging._worker import WorkerLogLevels
+    from daglite.logging._handlers import WorkerLogLevels
 
 _process_plugin_error: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_process_plugin_error", default=None
@@ -135,7 +135,7 @@ class ProcessBackend(Backend):
         """Set up the process pool with full session infrastructure (events, plugins, cache)."""
         from ctypes import c_bool
 
-        from daglite.logging._worker import snapshot_worker_log_levels
+        from daglite.logging._receiver import snapshot_worker_log_levels
 
         assert self._session is not None
         context_data = context.to_dict()
@@ -242,7 +242,7 @@ def _process_initializer(payload: _ProcessPayload) -> None:  # pragma: no cover
     context variable so that tasks have access to session infrastructure (events, plugins,
     cache).
     """
-    from daglite.logging._worker import install_worker_log_forwarding
+    from daglite.logging._handlers import install_worker_log_forwarding
     from daglite.plugins._events import TaskPublisher
 
     install_worker_log_forwarding(payload.sender.send, payload.log_levels)

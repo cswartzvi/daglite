@@ -5,7 +5,6 @@ from typing import Any
 from uuid import UUID
 
 from daglite.logging._config import configure_lifecycle_logging
-from daglite.logging._worker import CentralizedLoggingPlugin as CentralizedLoggingPlugin
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.plugins import TaskEvent
@@ -18,6 +17,21 @@ _TERMINAL_MESSAGES = {
     "cancelled": "Cancelled",
     "closed": "Closed early",
 }
+
+
+class CentralizedLoggingPlugin:
+    """
+    Set a minimum level for process worker log forwarding.
+
+    Sessions already forward worker logs. When multiple logging plugins are
+    registered, the lowest requested level applies to the shared receiver.
+
+    Args:
+        level: Minimum log level to handle on coordinator side (default: WARNING).
+    """
+
+    def __init__(self, level: int = logging.WARNING):
+        self._level = level
 
 
 class LifecycleLoggingPlugin(CentralizedLoggingPlugin):

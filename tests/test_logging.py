@@ -23,10 +23,10 @@ from daglite._transport import WorkerSender
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
 from daglite.logging import TaskContextFilter
-from daglite.logging._worker import WorkerLog
-from daglite.logging._worker import WorkerLogHandler
-from daglite.logging._worker import snapshot_worker_log_levels
-from daglite.logging._worker import worker_log_receiver
+from daglite.logging._handlers import WorkerLog
+from daglite.logging._handlers import WorkerLogHandler
+from daglite.logging._receiver import snapshot_worker_log_levels
+from daglite.logging._receiver import worker_log_receiver
 from daglite.logging.core import build_task_extra
 from daglite.logging.core import format_duration
 from daglite.plugins import TaskEvent

@@ -1,9 +1,8 @@
-"""Process worker log forwarding and coordinator replay."""
+"""Capture process worker logs and forward them to the coordinator."""
 
 import logging
 import threading
 from collections.abc import Callable
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,62 +17,12 @@ class WorkerLog:
     fields: dict[str, Any]
 
 
-class CentralizedLoggingPlugin:
-    """
-    Set a minimum level for process worker log forwarding.
-
-    Sessions already forward worker logs. When multiple logging plugins are
-    registered, the lowest requested level applies to the shared receiver.
-
-    Args:
-        level: Minimum log level to handle on coordinator side (default: WARNING).
-    """
-
-    def __init__(self, level: int = logging.WARNING):
-        self._level = level
-
-
-def _minimum_log_level(plugins: Iterable[object]) -> int:
-    levels = (plugin._level for plugin in plugins if isinstance(plugin, CentralizedLoggingPlugin))
-    return min(levels, default=logging.NOTSET)
-
-
-def worker_log_receiver(plugins: Iterable[object]) -> Callable[[WorkerLog], None]:
-    """Replay worker records through coordinator logging, even without a logging plugin."""
-    minimum = _minimum_log_level(plugins)
-
-    def replay(message: WorkerLog) -> None:
-        record = logging.makeLogRecord(message.fields)
-        logger = logging.getLogger(record.name)
-        if record.levelno >= minimum and logger.isEnabledFor(record.levelno):
-            record._daglite_already_forwarded = True  # type: ignore[attr-defined]
-            logger.handle(record)
-
-    return replay
-
-
 @dataclass(frozen=True)
 class WorkerLogLevels:
     root: int
     named: dict[str, tuple[int, bool]]
     disabled_through: int
     minimum: int
-
-
-def snapshot_worker_log_levels(plugins: Iterable[object]) -> WorkerLogLevels:
-    """Capture logger settings and the coordinator threshold for process workers."""
-    minimum = _minimum_log_level(plugins)
-    root = logging.getLogger()
-    return WorkerLogLevels(
-        root=root.level,
-        named={
-            name: (logger.level, logger.disabled)
-            for name, logger in root.manager.loggerDict.copy().items()
-            if isinstance(logger, logging.Logger) and (logger.level or logger.disabled)
-        },
-        disabled_through=root.manager.disable,
-        minimum=minimum,
-    )
 
 
 def install_worker_log_forwarding(
