@@ -73,6 +73,27 @@ class TestBackendSubmit:
 class TestProcessSubmission:
     """Exercise the process backend through its submission interface."""
 
+    def test_task_transitions_stay_ordered_across_pools_and_restarts(self) -> None:
+        transitions: list[tuple[int | None, str]] = []
+
+        class Observer:
+            @event.task
+            def record(self, event: TaskEvent) -> None:
+                transitions.append((event.map_index, event.phase))
+
+        settings = DagliteSettings(max_parallel_processes=1)
+        with session(plugins=Observer(), settings=settings):
+            manager = BackendManager.get_active()
+            for index, name in enumerate(
+                ("thread", "process", "multiprocessing", "inline", "process")
+            ):
+                if index == 4:
+                    manager.stop()
+                future = manager.get(name).submit(double, (index,), map_index=index)
+                assert future.result(timeout=10) == index * 2
+
+        assert transitions == [(i, phase) for i in range(5) for phase in ("started", "completed")]
+
     def test_submit_context_is_scoped_to_one_call(self) -> None:
         with session(settings=DagliteSettings(max_parallel_processes=1)):
             backend = BackendManager.get_active().get("process")

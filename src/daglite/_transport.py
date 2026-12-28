@@ -1,21 +1,27 @@
-"""Serialize worker messages and drain each source in order on one coordinator thread."""
+"""Order session notifications and drain them on one coordinator thread."""
 
 from __future__ import annotations
 
 import logging
 import pickle
 from asyncio import CancelledError
+from collections import deque
 from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import ExitStack
+from contextlib import contextmanager
 from contextlib import suppress
+from contextvars import Context
 from dataclasses import dataclass
 from dataclasses import field
 from queue import Empty
 from queue import SimpleQueue
 from threading import Event
 from threading import Lock
+from threading import RLock
 from threading import Thread
 from threading import current_thread
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 from uuid import uuid4
 
@@ -26,13 +32,14 @@ logger = logging.getLogger(__name__)
 
 TRANSPORT_DIAGNOSTIC = "_daglite_transport_diagnostic"
 _DELIVERY_ERRORS = (Exception, CancelledError, SystemExit)
+# Worker payloads are always pickles, so the empty byte string is reserved.
+_LOCAL_TICKET = b""
 
 
-def _report_enqueue_failure(*, worker: bool) -> None:
+def _report_enqueue_failure() -> None:
     """Keep diagnostics out of the failing queue and out of the task outcome."""
-    extra = {TRANSPORT_DIAGNOSTIC: True} if worker else None
     with suppress(*_DELIVERY_ERRORS):
-        logger.exception("Could not enqueue notification", extra=extra)
+        logger.exception("Could not enqueue notification", extra={TRANSPORT_DIAGNOSTIC: True})
 
 
 class _ProcessQueue(Protocol):
@@ -41,7 +48,7 @@ class _ProcessQueue(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class WorkerSender:
-    """One serializable sender per process backend, shared by all worker producers."""
+    """One serializable sender shared by all process pools in a session."""
 
     queue: _ProcessQueue
     failed: c_bool
@@ -53,7 +60,7 @@ class WorkerSender:
                 return
             self.queue.put_nowait(pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
         except _DELIVERY_ERRORS:
-            _report_enqueue_failure(worker=True)
+            _report_enqueue_failure()
 
 
 class _SourceQueue(Protocol):
@@ -70,19 +77,25 @@ class _Source:
 
 class Transport:
     """
-    Deliver accepted messages in producer order, interleaving independent sources.
+    Deliver accepted notifications in a single FIFO order.
 
-    Local producers share an in-memory queue. Each process backend adds one
-    IPC queue for logs and events. Both queues grow with the backlog so a
-    slow handler never forces producers to wait for space or drop messages.
-    Only the consumer calls `deliver`, including during drain.
+    Local sessions use an in-memory queue. Starting a process pool switches
+    subsequent submissions to a shared manager queue. Local objects stay in
+    memory, with one ticket per object in that FIFO. An accepted process
+    notification therefore precedes a local log emitted after its result.
+    Producers wait for queue acceptance, never for delivery callbacks.
     """
 
-    def __init__(self, deliver: Callable[[object], None]) -> None:
+    def __init__(self, deliver: Callable[[object], None], *, name: str = "DagliteEvents") -> None:
         self._deliver = deliver
+        self._name = name
         self._local: SimpleQueue[object] = SimpleQueue()
+        self._ticketed: deque[object] = deque()
+        self._sender: WorkerSender | None = None
+        self._pool_lock = Lock()
+        self._resources = ExitStack()
         self._sources: dict[UUID, _Source] = {}
-        self._lock = Lock()
+        self._lock = RLock()
         self._wake = Event()
         self._thread: Thread | None = None
         self._accepting = False
@@ -95,7 +108,8 @@ class Transport:
                 raise RuntimeError("Cannot restart a failed transport")
             if self._thread is not None:
                 return
-            thread = Thread(target=self._run, daemon=True, name="DagliteEvents")
+            # Free-threaded Python can otherwise inherit the active session.
+            thread = Thread(target=Context().run, args=(self._run,), daemon=True, name=self._name)
             thread.start()
             self._thread = thread
             self._accepting = True
@@ -108,10 +122,52 @@ class Transport:
                     return
                 if not self._accepting:
                     raise RuntimeError("Transport is closed")
-                self._local.put_nowait(message)
+                sender = self._sender
+                if sender is None or sender.failed.value:
+                    self._local.put_nowait(message)
+                else:
+                    # Serialize ticket insertion and payload reservation across
+                    # local producers. Callbacks run outside this lock.
+                    self._ticketed.append(message)
+                    try:
+                        sender.queue.put_nowait(_LOCAL_TICKET)
+                    except _DELIVERY_ERRORS:
+                        self._disable_sender(sender)
+                        raise
                 self._wake.set()
-        except (Exception, CancelledError):
-            _report_enqueue_failure(worker=False)
+        except _DELIVERY_ERRORS:
+            _report_enqueue_failure()
+
+    @contextmanager
+    def worker_sender(self, mp_context: Any) -> Generator[WorkerSender, None, None]:
+        """Attach a shared FIFO only after the first pool is successfully constructed."""
+        with self._pool_lock:
+            if self._sender is not None:
+                yield self._sender
+                return
+
+            from ctypes import c_bool
+
+            with ExitStack() as cleanup:
+                manager = cleanup.enter_context(mp_context.Manager())
+                queue = manager.Queue()
+                # Only the coordinator writes this flag. A killed worker cannot
+                # leave a lock held, as it could with multiprocessing.Event.
+                sender = WorkerSender(queue, mp_context.RawValue(c_bool))
+                yield sender
+                # The consumer must never see a process source while new
+                # local records can still enter the original queue.
+                with self._lock:
+                    self.add_source(queue, sender.failed)
+                    self._sender = sender
+                    self._resources = cleanup.pop_all()
+
+    def _disable_sender(self, sender: WorkerSender) -> None:
+        """Preserve local messages after an IPC failure. Caller holds the lock."""
+        sender.failed.value = True
+        while self._ticketed:
+            self._local.put_nowait(self._ticketed.popleft())
+        self._wake.set()
 
     def add_source(self, queue: _SourceQueue, failed: c_bool) -> UUID | None:
         """Attach a queue, or disable forwarding for pools started after consumer failure."""
@@ -153,6 +209,10 @@ class Transport:
             if self._thread is not thread:
                 return
             self._thread = None
+            self._ticketed.clear()
+        with self._pool_lock:
+            self._resources.close()
+            self._sender = None
         if self._failure is not None:
             with suppress(*_DELIVERY_ERRORS):
                 logger.error(
@@ -173,7 +233,10 @@ class Transport:
                     if not self._accepting and not sources and self._local.empty():
                         return
 
-                received = self._consume_local()
+                # All unticketed messages predate the first pool's activation.
+                if self._consume_local():
+                    continue
+                received = False
                 for source_id, source in sources:
                     if self._consume_source(source_id, source):
                         received = True
@@ -214,7 +277,11 @@ class Transport:
                 self._detach(source_id, source)
             return False
         except (EOFError, OSError):
-            source.failed.value = True
+            with self._lock:
+                if self._sender is not None and self._sender.queue is source.queue:
+                    self._disable_sender(self._sender)
+                else:
+                    source.failed.value = True
             with suppress(*_DELIVERY_ERRORS):
                 logger.exception("Worker transport closed before it drained")
             self._detach(source_id, source)
@@ -223,6 +290,17 @@ class Transport:
         if not isinstance(payload, bytes):
             with suppress(*_DELIVERY_ERRORS):
                 logger.warning("Ignoring an invalid worker payload")
+            return True
+        if (
+            payload == _LOCAL_TICKET
+            and self._sender is not None
+            and self._sender.queue is source.queue
+        ):
+            with self._lock:
+                if not self._ticketed:
+                    return True
+                message = self._ticketed.popleft()
+            self._handle(message)
             return True
         try:
             message = pickle.loads(payload)
