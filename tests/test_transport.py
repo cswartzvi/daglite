@@ -123,6 +123,54 @@ def test_failed_ipc_preserves_local_messages(
     assert "Worker transport closed" in caplog.text
 
 
+def test_failed_ticket_send_drains_accepted_messages_before_local_fallback() -> None:
+    entered, release, drained = Event(), Event(), Event()
+    received: list[object] = []
+
+    def handle(message: object) -> None:
+        if message == "hold":
+            entered.set()
+            assert release.wait(timeout=5)
+        received.append(message)
+        if message == "fallback":
+            drained.set()
+
+    # Separate manager proxy connections let reads keep working after a failed write.
+    manager = MagicMock()
+    queue = Mock(wraps=Queue())
+    manager.__enter__.return_value.Queue.return_value = queue
+    context = SimpleNamespace(Manager=lambda: manager, RawValue=lambda kind: kind())
+    transport = Transport(handle)
+    transport.start()
+    try:
+        transport.dispatch("hold")
+        assert entered.wait(timeout=5)
+        with transport.worker_sender(context) as sender:
+            pass
+        sender.send("completed")
+        transport.dispatch("received")
+        sender.send("worker")
+        queue.put_nowait.side_effect = BrokenPipeError
+        transport.dispatch("failed ticket")
+        assert sender.failed.value
+        transport.dispatch("fallback")
+        release.set()
+        assert drained.wait(timeout=5)
+        transport.dispatch("later")
+    finally:
+        release.set()
+        transport.stop()
+    assert received == [
+        "hold",
+        "completed",
+        "received",
+        "worker",
+        "failed ticket",
+        "fallback",
+        "later",
+    ]
+
+
 def test_local_and_worker_messages_share_a_consumer() -> None:
     received: list[tuple[object, int]] = []
     transport = Transport(lambda message: received.append((message, get_ident())))

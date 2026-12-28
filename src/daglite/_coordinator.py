@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from daglite._transport import Transport
+from daglite.logging._handlers import LocalLog
 from daglite.logging._handlers import WorkerLog
 from daglite.logging._receiver import worker_log_receiver
 from daglite.logging.plugin import LifecycleLoggingPlugin
@@ -61,6 +62,8 @@ class Coordinator:
     def _deliver(self, message: object) -> None:
         if isinstance(message, WorkerLog):
             self._replay(message)
+        elif isinstance(message, LocalLog):
+            message.target.handle(message.record)
         elif is_valid_event(message):
             if self._observers is not None:
                 self._observers.dispatch(message)

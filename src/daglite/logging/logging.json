@@ -39,6 +39,14 @@
       "delay": true,
       "maxBytes": 10485760,
       "backupCount": 3
+    },
+    "session_console": {
+      "()": "daglite.logging.SessionLogHandler",
+      "target": "cfg://handlers.rich_console"
+    },
+    "session_file": {
+      "()": "daglite.logging.SessionLogHandler",
+      "target": "cfg://handlers.file"
     }
   },
   "loggers": {
@@ -49,17 +57,17 @@
     },
     "daglite.lifecycle": {
       "level": "DEBUG",
-      "handlers": ["rich_console", "file"],
+      "handlers": ["session_console", "session_file"],
       "propagate": false
     },
     "daglite.tasks": {
       "level": "DEBUG",
-      "handlers": ["rich_console", "file"],
+      "handlers": ["session_console", "session_file"],
       "propagate": false
     }
   },
   "root": {
     "level": "WARNING",
-    "handlers": ["rich_console"]
+    "handlers": ["session_console"]
   }
 }

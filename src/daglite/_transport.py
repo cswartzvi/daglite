@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import pickle
 from asyncio import CancelledError
-from collections import deque
 from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import ExitStack
@@ -90,7 +89,7 @@ class Transport:
         self._deliver = deliver
         self._name = name
         self._local: SimpleQueue[object] = SimpleQueue()
-        self._ticketed: deque[object] = deque()
+        self._ticketed: SimpleQueue[object] | None = None
         self._sender: WorkerSender | None = None
         self._pool_lock = Lock()
         self._resources = ExitStack()
@@ -116,27 +115,38 @@ class Transport:
 
     def dispatch(self, message: object) -> None:
         """Enqueue a notification from a producer in the coordinator process."""
+        if not self.try_dispatch(message) and self._failure is None:
+            with suppress(*_DELIVERY_ERRORS):
+                logger.error(
+                    "Could not enqueue notification (Transport is closed)",
+                    extra={TRANSPORT_DIAGNOSTIC: True},
+                )
+
+    def try_dispatch(self, message: object) -> bool:
+        """Return False when a caller must handle its own message outside the session."""
         try:
             with self._lock:
-                if self._failure is not None:
-                    return
                 if not self._accepting:
-                    raise RuntimeError("Transport is closed")
+                    return False
                 sender = self._sender
-                if sender is None or sender.failed.value:
+                if sender is None or self._ticketed is None:
                     self._local.put_nowait(message)
                 else:
                     # Serialize ticket insertion and payload reservation across
                     # local producers. Callbacks run outside this lock.
-                    self._ticketed.append(message)
-                    try:
-                        sender.queue.put_nowait(_LOCAL_TICKET)
-                    except _DELIVERY_ERRORS:
-                        self._disable_sender(sender)
-                        raise
+                    self._ticketed.put_nowait(message)
+                    if not sender.failed.value:
+                        try:
+                            sender.queue.put_nowait(_LOCAL_TICKET)
+                        except _DELIVERY_ERRORS:
+                            # A separate reader connection can still drain earlier tickets.
+                            sender.failed.value = True
+                            self._wake.set()
+                            raise
                 self._wake.set()
         except _DELIVERY_ERRORS:
             _report_enqueue_failure()
+        return True
 
     @contextmanager
     def worker_sender(self, mp_context: Any) -> Generator[WorkerSender, None, None]:
@@ -160,14 +170,8 @@ class Transport:
                 with self._lock:
                     self.add_source(queue, sender.failed)
                     self._sender = sender
+                    self._ticketed = SimpleQueue()
                     self._resources = cleanup.pop_all()
-
-    def _disable_sender(self, sender: WorkerSender) -> None:
-        """Preserve local messages after an IPC failure. Caller holds the lock."""
-        sender.failed.value = True
-        while self._ticketed:
-            self._local.put_nowait(self._ticketed.popleft())
-        self._wake.set()
 
     def add_source(self, queue: _SourceQueue, failed: c_bool) -> UUID | None:
         """Attach a queue, or disable forwarding for pools started after consumer failure."""
@@ -209,7 +213,7 @@ class Transport:
             if self._thread is not thread:
                 return
             self._thread = None
-            self._ticketed.clear()
+            self._ticketed = None
         with self._pool_lock:
             self._resources.close()
             self._sender = None
@@ -233,7 +237,7 @@ class Transport:
                     if not self._accepting and not sources and self._local.empty():
                         return
 
-                # All unticketed messages predate the first pool's activation.
+                # During IPC the original local queue contains only pre-pool messages.
                 if self._consume_local():
                     continue
                 received = False
@@ -269,7 +273,7 @@ class Transport:
     def _consume_source(self, source_id: UUID, source: _Source) -> bool:
         with self._lock:
             # A queue can only be declared drained if producers had stopped before this read.
-            closing = source.closing
+            closing = source.closing or source.failed.value
         try:
             payload = source.queue.get_nowait()
         except Empty:
@@ -278,10 +282,7 @@ class Transport:
             return False
         except (EOFError, OSError):
             with self._lock:
-                if self._sender is not None and self._sender.queue is source.queue:
-                    self._disable_sender(self._sender)
-                else:
-                    source.failed.value = True
+                source.failed.value = True
             with suppress(*_DELIVERY_ERRORS):
                 logger.exception("Worker transport closed before it drained")
             self._detach(source_id, source)
@@ -295,11 +296,12 @@ class Transport:
             payload == _LOCAL_TICKET
             and self._sender is not None
             and self._sender.queue is source.queue
+            and self._ticketed is not None
         ):
-            with self._lock:
-                if not self._ticketed:
-                    return True
-                message = self._ticketed.popleft()
+            try:
+                message = self._ticketed.get_nowait()
+            except Empty:
+                return True
             self._handle(message)
             return True
         try:
@@ -314,6 +316,13 @@ class Transport:
     def _detach(self, source_id: UUID, source: _Source) -> None:
         with self._lock:
             del self._sources[source_id]
+            if self._sender is not None and self._sender.queue is source.queue:
+                # The consumer drained the original local queue before reading IPC.
+                # Resume locally with any payloads whose tickets could not be delivered.
+                assert self._ticketed is not None
+                self._local = self._ticketed
+                self._ticketed = None
+                self._wake.set()
             source.finished.set()
 
     def _handle(self, message: object) -> None:

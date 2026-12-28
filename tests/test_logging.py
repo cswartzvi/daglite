@@ -22,6 +22,7 @@ from daglite._transport import TRANSPORT_DIAGNOSTIC
 from daglite._transport import WorkerSender
 from daglite.logging import CentralizedLoggingPlugin
 from daglite.logging import LifecycleLoggingPlugin
+from daglite.logging import SessionLogHandler
 from daglite.logging import TaskContextFilter
 from daglite.logging import configure_logging
 from daglite.logging._handlers import WorkerLog
@@ -450,6 +451,40 @@ def test_bundled_formatter_includes_task_name_once(tmp_path: Path, monkeypatch: 
     assert "Task 'work' - Task 'work'" not in text
 
 
+@task
+def _double(value: int) -> int:
+    logging.getLogger("daglite.tasks").info("Computed %s", value * 2)
+    return value * 2
+
+
+@pytest.mark.parametrize("backend", ["inline", "thread", "process"])
+def test_bundled_log_orders_worker_and_caller_messages(
+    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    configure_logging()
+    settings = DagliteSettings(max_parallel_processes=1, cache_store=None)
+    with session(backend=backend, plugins=LifecycleLoggingPlugin(), settings=settings):
+        [value] = map_tasks(_double, [3])
+        logging.getLogger("daglite.tasks").info("Received %s", value)
+
+    lines = (tmp_path / "run.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 6
+    for line, expected in zip(
+        lines,
+        [
+            "Starting session",
+            "Starting task",
+            "Computed 6",
+            "Completed task",
+            "Received 6",
+            "ended after",
+        ],
+        strict=True,
+    ):
+        assert expected in line
+
+
 @task(name="load[{path}]", retries=1)
 def _log_path(path: str) -> str:
     logging.getLogger("example.load").warning("file loaded")
@@ -511,7 +546,11 @@ def test_bundled_console_renders_task_keys_literally(
     monkeypatch.chdir(tmp_path)
     configure_logging()
     plugin = LifecycleLoggingPlugin()
-    handler = next(h for h in logging.getLogger().handlers if isinstance(h, RichHandler))
+    handler = next(
+        h.target
+        for h in logging.getLogger().handlers
+        if isinstance(h, SessionLogHandler) and isinstance(h.target, RichHandler)
+    )
     console = Console(record=True, width=200, force_terminal=False)
     monkeypatch.setattr(handler, "console", console)
     settings = DagliteSettings(max_backend_threads=1, max_parallel_processes=1, cache_store=None)
