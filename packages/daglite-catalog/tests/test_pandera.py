@@ -99,6 +99,42 @@ class TestPanderaValidator:
         assert writes[1] is cached
 
     @pytest.mark.parametrize("inplace", [False, True])
+    def test_cached_frame_rejects_filtering_after_pandera(self, inplace):
+        writes = []
+
+        def remove_extra(frame: pd.DataFrame) -> pd.DataFrame:
+            if not inplace:
+                return frame.drop(columns="extra", errors="ignore")
+            if "extra" in frame:
+                del frame["extra"]
+            return frame
+
+        class Data(Catalog):
+            Frame = Annotated[
+                pd.DataFrame,
+                PanderaValidator(NativeSchema),
+                AfterValidator(remove_extra),
+            ]
+            frame: Frame = catalog_field(writer=lambda frame, ctx: writes.append(frame))
+
+        data = Data.load()
+        data.frame = pd.DataFrame({"a": [1], "extra": [2]})
+        cached = data.frame
+        assert list(cached.columns) == ["a"]
+
+        cached["extra"] = 2
+        with pytest.raises(ValueError, match="cached"):
+            data.save()
+        assert not writes
+        assert data.frame is cached
+        assert list(cached.columns) == ["a", "extra"]
+
+        del cached["extra"]
+        data.save()
+        assert len(writes) == 1
+        assert writes[0] is cached
+
+    @pytest.mark.parametrize("inplace", [False, True])
     def test_cached_partition_must_not_need_coercion(self, tmp_path, inplace):
         schema = pa.DataFrameSchema({"a": pa.Column(int, coerce=True)})
         writes = []
@@ -206,6 +242,32 @@ class TestPanderaValidator:
         assert cached.collect_schema()["a"] == pl.Int64
         data.validate()
         assert data.frame is cached
+
+    def test_cached_lazyframe_rejects_schema_change_after_pandera(self):
+        pl = pytest.importorskip("polars")
+        pa_polars = pytest.importorskip("pandera.polars")
+        schema = pa_polars.DataFrameSchema({"a": pa_polars.Column(pl.Int64)})
+        source = pl.LazyFrame({"a": [1], "extra": [2]})
+        lazy = source.map_batches(
+            lambda batch: pytest.fail("unexpected collection"), schema=source.collect_schema()
+        )
+
+        class Data(Catalog):
+            Frame = Annotated[
+                pl.LazyFrame,
+                PanderaValidator(schema),
+                AfterValidator(lambda frame: frame.select("a")),
+            ]
+            frames: list[Frame] = catalog_field(reader=lambda ctx: [lazy])
+
+        data = Data.load()
+        cached = data.frames
+        assert cached[0].collect_schema().names() == ["a"]
+        data.validate()
+        cached.append(lazy)
+        with pytest.raises(ValueError, match="cached"):
+            data.validate()
+        assert cached[1] is lazy
 
     def test_native_dataframe_accepted(self, schema):
         annotation = Annotated[pd.DataFrame, PanderaValidator(schema)]

@@ -10,6 +10,7 @@ from pydantic import ValidationInfo
 from pydantic_core import CoreSchema
 from pydantic_core import core_schema
 
+from daglite.catalog._frames import frame_changed
 from daglite.catalog._validation import CachedValidation
 
 try:
@@ -105,45 +106,7 @@ class PanderaValidator:
         except SchemaError as exc:
             raise ValueError(str(exc)) from exc
 
-        if not cached:
-            return result
-        if not _same_frame(value, result):
+        if cached and frame_changed(value, result):
             raise ValueError("Pandera validation would change a cached dataframe.")
-        return value
-
-
-def _same_frame(original: Any, checked: Any) -> bool:
-    """Compare eager frames by content and lazy frames by schema without collecting rows."""
-    if original is checked:
-        return True
-    if hasattr(type(original), "collect_schema"):
-        return _same_polars_frame(original, checked)
-    # pandas equality ignores changes to index and column label dtypes.
-    for left, right in zip(original.axes, checked.axes):
-        if not left.identical(right):
-            return False
-        if hasattr(left, "dtypes") and not left.dtypes.equals(right.dtypes):
-            return False  # MultiIndex levels
-    return original.equals(checked)
-
-
-def _same_polars_frame(original: Any, checked: Any) -> bool:
-    """Check dtypes separately because Polars can consider distinct numeric dtypes equal."""
-    from polars import LazyFrame
-    from polars import Object
-
-    schema = original.collect_schema()
-    if schema != checked.collect_schema():
-        return False
-    if isinstance(original, LazyFrame):
-        return True
-    if Object not in schema.values():
-        return original.equals(checked)
-    # Polars reports even unchanged Object columns as unequal. Compare references
-    # so revalidation doesn't invoke arbitrary Python equality methods.
-    return original.height == checked.height and all(
-        all(a is b for a, b in zip(original[name], checked[name]))
-        if dtype == Object
-        else original[name].equals(checked[name])
-        for name, dtype in schema.items()
-    )
+        # Let later validators work on Pandera's result, keeping the cache intact.
+        return result

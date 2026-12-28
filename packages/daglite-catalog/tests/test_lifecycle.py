@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
 from pydantic import StringConstraints
@@ -446,6 +446,42 @@ class TestSelectionBoundaries:
         with pytest.raises(ValidationError):
             data.validate()
         assert data.rows[0] is row
+
+    @pytest.mark.parametrize("name", ["label", "alias"])
+    def test_cached_model_fields_and_extras_must_not_need_normalization(self, name):
+        from pydantic import BaseModel
+        from pydantic import ConfigDict
+        from pydantic import Field
+
+        class Row(BaseModel):
+            model_config = ConfigDict(
+                revalidate_instances="always", extra="allow", str_strip_whitespace=True
+            )
+            label: str = Field(exclude=True)
+            if not TYPE_CHECKING:
+                # Pydantic requires a dict here, while BaseModel also permits None.
+                __pydantic_extra__: dict[str, str]
+
+        writes = []
+
+        class Data(Catalog):
+            RowType = Row
+            rows: list[RowType] = catalog_field(writer=lambda rows, ctx: writes.append(rows))
+
+        data = Data.load()
+        data.rows = [Row.model_validate({"label": "one", "alias": "one"})]
+        row = data.rows[0]
+        setattr(row, name, " two ")
+        with pytest.raises(ValueError, match="cached value"):
+            data.save()
+        assert not writes
+        assert data.rows[0] is row
+        assert getattr(row, name) == " two "
+
+        setattr(row, name, "two")
+        data.save()
+        assert len(writes) == 1
+        assert writes[0][0] is row
 
     def test_partition_invalidation_rejects_ambiguous_keys_without_eviction(self):
         parts = PartitionMap({"one/a": "one/a", "two/a": "two/a"}, reader=lambda p: [p])

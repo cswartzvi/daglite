@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from daglite.catalog._frames import frame_changed
+
 _INSTALL = (
     "Pydantic >=2.12,<3 is required. Run pip install daglite-catalog "
     "or pip install 'daglite[catalog]'."
 )
 
 try:
+    from pydantic import BaseModel
     from pydantic import ConfigDict
     from pydantic import PydanticUserError
     from pydantic import TypeAdapter
@@ -34,13 +37,21 @@ def validate_cached(adapter: TypeAdapter[Any], value: Any) -> None:
 
 
 def _changed(value: Any, checked: Any) -> bool:
-    """Detect normalization of built-in values, even under strict validation."""
+    """Detect normalization in the final result of strict validation."""
     if value is checked:
         return False
     if type(value) is not type(checked):
         return True
+    if isinstance(value, BaseModel):
+        # Compare stored fields directly. Serialization can hide excluded fields
+        # or evaluate computed properties that have nothing to do with validation.
+        missing = object()
+        for name in type(value).model_fields:
+            if _changed(vars(value).get(name, missing), vars(checked).get(name, missing)):
+                return True
+        return _changed(value.model_extra, checked.model_extra)
     # Pydantic rebuilds containers. Comparing them directly can call elementwise
-    # equality on arrays or consume lazy objects. Pandera checks its own frames.
+    # equality on arrays or consume lazy objects.
     if type(value) in (list, tuple):
         return len(value) != len(checked) or any(_changed(a, b) for a, b in zip(value, checked))
     if type(value) in (dict, set, frozenset):
@@ -55,7 +66,9 @@ def _changed(value: Any, checked: Any) -> bool:
             if type(value) is dict and _changed(value[key], checked[key]):
                 return True
         return False
-    return type(value) in (str, bytes, bool, int, float, complex) and value != checked
+    if type(value) in (str, bytes, bool, int, float, complex):
+        return value != checked
+    return frame_changed(value, checked)
 
 
 def make_type_adapter(annotation: Any) -> TypeAdapter[Any]:

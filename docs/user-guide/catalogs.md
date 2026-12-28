@@ -42,6 +42,8 @@ Ordinary saves validate the selected values before writing. If a later writer fa
 
 Reads and assignments can normalize values. Once a field or partition is cached, `validate()`, `save()` and `save_to()` check the object you hold. For example, if a string constraint strips whitespace and you append `" two "` to a cached list, validation fails before any writer runs. You can fix the entry in place or reassign the list to apply the constraint again.
 
+Pydantic models follow their own `revalidate_instances` setting. Set it to `"always"` on the model to recheck mutated instances. When Pydantic rebuilds a model, the catalog compares its declared fields and extras, including fields excluded from serialization.
+
 ## Organize related files
 
 Use `subcatalog_field()` to group fields under a shared context. Use `folder_field()` to give a child catalog a path prefix. Within a folder, file paths and glob patterns are relative to that prefix.
@@ -78,7 +80,7 @@ class ReadingFiles(Catalog):
     readings: Readings = file_field("{root}/readings.csv", format=pandas_csv, mode="read")
 ```
 
-Pandera can coerce types and filter columns on read or assignment. When rechecking a cached frame, the catalog disables `inplace=True`. If you add a column that `strict="filter"` would remove, validation fails and the column stays in the cached frame.
+Pandera can coerce types and filter columns on read or assignment. When rechecking a cached frame, the catalog disables `inplace=True` and checks both Pandera's result and the result of any later validators. If you add a column that `strict="filter"` or a Pydantic `AfterValidator` would remove, validation fails and the column stays in the cached frame.
 
 With Polars, use the corresponding Pandera backend and reader. For a `LazyFrame`, the catalog compares schemas without collecting rows. Changes to row values alone are outside that check.
 
